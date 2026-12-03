@@ -209,10 +209,12 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     );
 
     // scale = σ (the ELF likelihood scale). Quantile users want it for
-    // diagnostics; mgcv reports `scale = 1`, we deliberately diverge.
+    // diagnostics; mgcv reports `scale = 1`, we deliberately diverge. The
+    // covariance does not take it: the loss is already divided by σ, so
+    // A = X'WX + λS is the posterior precision and Vp = A⁻¹, as mgcv's.
     // Back to the units of y: β and σ scale by s; the working weights carry
-    // 1/s², so the raw-unit λ is λ/s² and `A⁻¹·σ` picks up s³.
-    let vcov = compute_vcov(&final_fit, sigma) * y_scale.powi(3);
+    // 1/s², so the raw-unit λ is λ/s² and A⁻¹ picks up s².
+    let vcov = compute_vcov(&final_fit, 1.0) * y_scale.powi(2);
     let rho_vec: Array1<f64> = outer.theta.mapv(|r| r - 2.0 * y_scale.ln());
     let lambda_vec: Array1<f64> = rho_vec.iter().map(|&r| r.exp()).collect();
     Ok(FittedGam {

@@ -310,3 +310,38 @@ fn quantile_invalid_tau_errors() {
         );
     }
 }
+
+/// A quantile fit is equivariant to rescaling y (with σ and λ rescaled):
+/// β scales by c and its covariance by c². The covariance once took the ELF
+/// σ as a dispersion on top of the σ already in the weights, which scales as
+/// c³ and made the bands √σ times too narrow against mgcv's `Vp`.
+#[test]
+fn quantile_fit_is_equivariant_in_y_including_vcov() {
+    use gamrs::{Additive, TermSpec};
+    use ndarray::Array2;
+    let n = 300;
+    let x = Array2::from_shape_fn((n, 1), |(i, _)| prand(i, 11));
+    let y = Array1::from_shape_fn(n, |i| {
+        (4.0 * x[[i, 0]]).sin() + (0.2 + 0.3 * x[[i, 0]]) * pnormal(prand(i, 23), prand(i, 37))
+    });
+    let fit_at = |c: f64| {
+        gamrs::fit_with_design(
+            gamrs::family::elf_identity(0.8, 0.05 * c, 0.04 * c),
+            Additive {
+                terms: vec![TermSpec::Cr { col: 0, k: 10, pc: None, by: None }],
+            },
+            x.view(),
+            (&y * c).view(),
+            None,
+        )
+        .unwrap()
+    };
+    let (a, b) = (fit_at(1.0), fit_at(1000.0));
+    for (i, (&ba, &bb)) in a.beta.iter().zip(b.beta.iter()).enumerate() {
+        assert!((bb - 1000.0 * ba).abs() <= 1e-6 * (1000.0 * ba).abs().max(1.0), "β[{i}]");
+    }
+    for ((r, c), &va) in a.vcov.indexed_iter() {
+        let vb = b.vcov[[r, c]];
+        assert!((vb - 1e6 * va).abs() <= 1e-6 * (1e6 * va).abs().max(1e-12), "vcov[{r},{c}] {va} {vb}");
+    }
+}
