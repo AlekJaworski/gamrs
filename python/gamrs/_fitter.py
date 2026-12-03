@@ -361,10 +361,12 @@ class Gam:
         g = Gam(terms=[TeTerm(cols=("x0", "x1"), k=(8, 8))]).fit(X, y)
 
     ``method="fREML"`` (alias ``"bam"``) reproduces mgcv's
-    ``bam(method="fREML")``: gaussian, poisson, binomial, Gamma, nb and scat,
-    one penalty per term. On a model bam does not cover (tensors, Tweedie,
-    inverse Gaussian, fixed θ, quantile) ``"fREML"`` warns and fits by REML;
-    ``"bam"`` raises.
+    ``bam(method="fREML")``: gaussian, poisson, binomial, Gamma, nb, scat and
+    Tweedie (``tw()``, or ``Tweedie(p)`` with ``tweedie_p``), one penalty per
+    term. bam estimates tw's p by maximum likelihood at its fREML scale between
+    working fits, so p differs from ``method="REML"``'s. On a model bam does
+    not cover (tensors, inverse Gaussian, fixed θ, quantile) ``"fREML"`` warns
+    and fits by REML; ``"bam"`` raises.
 
     ``method="efs"`` runs Fellner-Schall λ updates, as in mgcv's
     ``gam(optimizer="efs")``, with one inner IRLS step per update: a cheaper
@@ -649,7 +651,7 @@ class Gam:
         The ``method`` constructor argument selects the fit:
         ``"REML"`` / ``None`` (default) → damped Newton on the REML score;
         ``"fREML"`` / ``"bam"`` → mgcv's ``bam(method="fREML")`` (gaussian,
-        poisson, binomial, gamma, negbin, scat; one penalty per term), where
+        poisson, binomial, gamma, negbin, scat, tweedie; one penalty per term), where
         ``"fREML"`` falls back to REML with a warning on models bam does not
         cover and ``"bam"`` raises; ``"efs"`` → Wood & Fasiolo (2017)
         Fellner-Schall updates, as in mgcv's ``gam(optimizer="efs")``,

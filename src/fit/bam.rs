@@ -13,11 +13,13 @@ use crate::error::{GamrsError, Result};
 use crate::family::bam::BamFamily;
 use crate::family::Family;
 use crate::inner::{CholeskySolver, DesignMatrix, LinearSolver};
+use crate::outer::estimate_theta::EstimateThetaNewton;
 use crate::outer::fast_reml::FastRemlNewton;
 use crate::r_rng::RRng;
-use crate::score::fast_reml::{r_eigen, FastRemlGaussianScore};
+use crate::score::estimate_theta::ThetaNllScore;
+use crate::score::fast_reml::FastRemlGaussianScore;
 use crate::stats::FitStatsSnapshot;
-use crate::traits::{Link, Loss, OuterFit, VarianceFn};
+use crate::traits::{Link, Loss, OuterFit, OuterSolver, VarianceFn};
 
 use super::driver::{LambdaInit, MgcvInit};
 use super::FittedGam;
@@ -353,6 +355,8 @@ fn fit_pirls_bam<F: BamFamily>(
     let mut z = Array1::<f64>::zeros(n);
     let mut wz = Array1::<f64>::zeros(n);
     let mut converged = false;
+    // mgcv's `object$scale`: the log φ the next working fit starts from.
+    let mut log_phi = 0.0_f64;
     let mut iter = 0;
     while iter < MAX_IRLS {
         iter += 1;
@@ -425,13 +429,36 @@ fn fit_pirls_bam<F: BamFamily>(
             dev0 = dev;
         }
         if extended && iter > 1 {
-            theta = estimate_theta(family, theta, y, linkinv(&eta).view(), pw.view());
+            // mgcv 1.9: while iter < 5 an estimated scale joins θ in the ML
+            // fit and only starts fREML's log φ; after that θ moves alone,
+            // at the last working fit's φ.
+            let joint = known_scale.is_none() && iter < 5;
+            let mu = linkinv(&eta);
+            let scale1 = match (joint, known_scale) {
+                (true, _) => None,
+                (false, Some(phi)) => Some(phi),
+                (false, None) => Some(log_phi.exp()),
+            };
+            let mut th0 = theta.clone();
+            if joint {
+                th0.push(initial_log_scale(family, y, mu.view(), &theta));
+            }
+            let score =
+                ThetaNllScore::new(family, y.view(), mu.view(), pw.view(), theta.len(), scale1);
+            let mut th = EstimateThetaNewton::default()
+                .minimize(&score, Array1::from(th0))?
+                .theta
+                .to_vec();
+            if joint {
+                log_phi = th.pop().expect("log φ");
+            }
+            theta = th;
         }
-        let log_phi0 = match (&last, coef.is_some()) {
-            (Some(f), true) => f.log_phi,
-            _ => (0.05 * sample_var(y)).ln(),
-        };
-        let fit = fit_working(&prep, &z, &wz, known_scale, log_phi0)?;
+        if coef.is_none() {
+            log_phi = (0.05 * sample_var(y)).ln();
+        }
+        let fit = fit_working(&prep, &z, &wz, known_scale, log_phi)?;
+        log_phi = fit.log_phi;
         coef = Some(fit.beta.clone());
         last = Some(fit);
     }
@@ -465,7 +492,7 @@ fn fit_pirls_bam<F: BamFamily>(
         predictor: prep.predictor,
         vcov: fit.h_inv * vcov_scale,
         link_kind: family.link_kind(),
-        shape_params: Array1::from_vec(family.shape_params(&theta)),
+        shape_params: Array1::from_vec(family.shape_params(&theta, scale)),
         stats: FitStatsSnapshot {
             outer_iterations: fit.outer.iterations,
             inner_pirls_calls: 1,
@@ -489,76 +516,23 @@ fn term_edf(prep: &PreparedDesign, f: &Array2<f64>) -> Array1<f64> {
         .collect()
 }
 
-/// mgcv's `estimate.theta`: Newton on the extended family's negative
-/// log-likelihood in θ at fixed μ (scale 1).
-fn estimate_theta<F: BamFamily>(
+/// `estimate.theta`'s starting log φ: `log(mean((y − μ)²/V(μ)))`, or
+/// `log(var(y)/10)` when μ reproduces y (`all.equal`).
+fn initial_log_scale<F: BamFamily>(
     family: &F,
-    mut theta: Vec<f64>,
     y: ArrayView1<f64>,
     mu: ArrayView1<f64>,
-    w: ArrayView1<f64>,
-) -> Vec<f64> {
-    const TOL: f64 = 1e-7;
-    let d = theta.len();
-    let mut nll = family.theta_nll(y, mu, w, &theta);
-    let unconverged = |at: &crate::family::bam::ThetaNll| -> Vec<bool> {
-        at.grad
-            .iter()
-            .map(|g| g.abs() > TOL * (at.value.abs() + 1.0))
-            .collect()
-    };
-    let mut active = unconverged(&nll);
-    if !active.iter().any(|&a| a) {
-        return theta;
+    theta: &[f64],
+) -> f64 {
+    let gap = y.iter().zip(mu).map(|(a, b)| (a - b).abs()).sum::<f64>();
+    if gap < 1.5e-8 * y.iter().map(|v| v.abs()).sum::<f64>() {
+        return (0.1 * sample_var(y)).ln();
     }
-    for _ in 0..100 {
-        let idx: Vec<usize> = (0..d).filter(|&i| active[i]).collect();
-        let k = idx.len();
-        let h = Array2::from_shape_fn((k, k), |(a, b)| nll.hess[[idx[a], idx[b]]]);
-        let g = Array1::from_shape_fn(k, |a| nll.grad[idx[a]]);
-        let (mut vals, vecs) = match r_eigen(h) {
-            Ok(e) => e,
-            Err(_) => break,
-        };
-        if vals.iter().any(|&v| v <= 0.0) {
-            vals.mapv_inplace(f64::abs);
-            let thresh = vals.iter().fold(0.0_f64, |m, v| m.max(*v)) * 1e-5;
-            vals.mapv_inplace(|v| v.max(thresh));
-        }
-        let mut step0 = -vecs.dot(&(vecs.t().dot(&g) / &vals));
-        let ms = step0.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        if ms > 4.0 {
-            step0.mapv_inplace(|v| v * 4.0 / ms);
-        }
-        let mut step = vec![0.0; d];
-        for (a, &i) in idx.iter().enumerate() {
-            step[i] = step0[a];
-        }
-        let trial =
-            |step: &[f64]| -> Vec<f64> { theta.iter().zip(step).map(|(t, s)| t + s).collect() };
-        let mut nll1 = family.theta_nll(y, mu, w, &trial(&step));
-        let mut halvings = 0;
-        let mut failed = false;
-        while nll1.value - nll.value > f64::EPSILON.powf(0.75) * nll.value.abs() {
-            step.iter_mut().for_each(|s| *s /= 2.0);
-            halvings += 1;
-            if theta.iter().zip(&step).all(|(t, s)| t + s == *t) || halvings > 25 {
-                failed = true;
-                break;
-            }
-            nll1 = family.theta_nll(y, mu, w, &trial(&step));
-        }
-        if failed {
-            break;
-        }
-        theta = trial(&step);
-        nll = nll1;
-        active = unconverged(&nll);
-        if !active.iter().any(|&a| a) {
-            break;
-        }
-    }
-    theta
+    let n = y.len() as f64;
+    let pearson: f64 = (0..y.len())
+        .map(|i| (y[i] - mu[i]).powi(2) / family.variance(mu[i], theta))
+        .sum();
+    (pearson / n).ln()
 }
 
 #[cfg(test)]

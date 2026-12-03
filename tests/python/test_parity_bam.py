@@ -79,8 +79,38 @@ def test_bam_refuses_unported_families():
     fx = load_fixture("3d_gamma_log_bam_freml_n2000_k10_cr")
     with pytest.raises(ValueError, match="bam is implemented for"):
         gamrs.Gam(
-            terms=[gamrs.CrTerm(i, k=10) for i in range(3)], family="tweedie", method="bam"
+            terms=[gamrs.CrTerm(i, k=10) for i in range(3)], family="quasipoisson", method="bam"
         ).fit(x_train_2d(fx), y_train(fx))
+
+
+@pytest.mark.parametrize(
+    "stem,tweedie_p",
+    [
+        ("1d_tw_log_bam_freml_n3000_k10_cr", None),
+        ("3d_tw_log_bam_freml_n4000_k10_cr", None),
+        ("2d_tw_log_weighted_bam_freml_n3000_k10_cr", None),
+        ("3d_tweedie_p1.3_log_bam_freml_n4000_k10_cr", 1.3),
+    ],
+)
+def test_bam_tweedie_matches_mgcv_bam(stem, tweedie_p):
+    """``scripts/r/gen_bam_tw_fixtures.R``: bam's tw() p, fREML scale and fit;
+    ``method="fREML"`` runs bam rather than warning back to REML."""
+    fx = load_fixture(stem)
+    x = x_train_2d(fx)
+    ref = fx["bam"]
+    k = np.atleast_1d(fx["inputs"]["k"])
+    g = gamrs.Gam(
+        terms=[gamrs.CrTerm(i, k=int(k[i])) for i in range(len(k))],
+        family="tweedie",
+        tweedie_p=tweedie_p,
+        method="fREML",
+    ).fit(x, y_train(fx), sample_weight=fx["inputs"].get("weights"))
+    fitted = np.max(np.abs(g.predict(x) / np.asarray(ref["predictions_train"]) - 1))
+    assert fitted < 1e-6, f"fitted rel {fitted:.3e}"
+    assert abs(g.scale_ / ref["scale"] - 1) < 4e-7
+    assert abs(g.reml_value_ / ref["reml"] - 1) < 1e-8
+    if tweedie_p is None:
+        assert abs(g.theta_ - ref["theta"][0]) < 1e-8
 
 
 def lattice(n):

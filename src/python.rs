@@ -1645,6 +1645,11 @@ fn fit_additive<'py>(
                 "bam does not support select=True: it fits one penalty per term",
             ));
         }
+        if let Some(p) = tweedie_p.filter(|p| !(1.0 < *p && *p < 2.0)) {
+            return Err(PyValueError::new_err(format!(
+                "tweedie fixed p must be in (1, 2); got tweedie_p={p}"
+            )));
+        }
         let design = Additive {
             terms: term_specs.terms,
         };
@@ -1669,9 +1674,26 @@ fn fit_additive<'py>(
                     y_view,
                     w_view,
                 ),
+                // tw() estimates p between working fits; Tweedie(p) holds it.
+                "tweedie" | "tw" => match tweedie_p {
+                    None => crate::fit::fit_bam(
+                        tweedie_log(1.5, 1.0),
+                        &design,
+                        x_view,
+                        y_view,
+                        w_view,
+                    ),
+                    Some(p) => crate::fit::fit_bam(
+                        tweedie_log_fixed_p(p, 1.0),
+                        &design,
+                        x_view,
+                        y_view,
+                        w_view,
+                    ),
+                },
                 other => Err(GamrsError::InvalidParameter(format!(
                     "bam does not support family {other:?}; bam is implemented for gaussian, \
-                     poisson, binomial, gamma, Gamma, negbin and scat"
+                     poisson, binomial, gamma, Gamma, negbin, scat and tweedie"
                 ))),
             })
             .map_err(map_err)?;
