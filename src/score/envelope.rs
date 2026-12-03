@@ -758,6 +758,13 @@ where
             inner.dw_deta.as_ref()
         };
 
+        // The inner's exact log|A| curvature, where it has one, replaces the
+        // trace and first-order W-chain pieces below.
+        let log_det_h2 = w_chain.as_ref().and_then(|_| {
+            let rho = Array1::from_iter(lambda.iter().map(|l| l.ln()));
+            self.inner.log_det_beta_chain_hessian(inner, &rho, &self.s_blocks)
+        });
+
         let mut h = Array2::<f64>::zeros((m, m));
         for i in 0..m {
             for j in i..m {
@@ -798,7 +805,10 @@ where
                     let dgtr_i_drho_j = -0.5 * lambda[i] * s_ji;
                     term_w = 0.5 * (dgtr_j_drho_i + dgtr_i_drho_j);
                 }
-                let term1 = 0.5 * term_trace + term_w;
+                let term1 = match &log_det_h2 {
+                    Some(l) => 0.5 * l[[i, j]],
+                    None => 0.5 * term_trace + term_w,
+                };
 
                 // --- 2) data-fit at fixed σ² ---
                 // ∂(λ_j β'S_jβ)/∂ρ_i = δ_ij·λ_j·β'S_jβ
@@ -1094,13 +1104,22 @@ mod fd_match_tests {
             let h_anal = score
                 .hess_analytic(&inner, &hin)
                 .unwrap_or_else(|| panic!("{label}/{tag}: hess_analytic returned None"));
-            // The analytic Hessian differentiates the gradient's ENVELOPE part;
-            // the Fisher β-chain of log|A| is in the gradient only (an FD
-            // Hessian of the full gradient cost 2.3–3.7× the time for the same
-            // iterations). So difference the gradient with that term removed.
+            // Where the inner solver gives the exact `∂²log|A|/∂ρ∂ρ'`, the
+            // analytic Hessian is the full one. Otherwise it differentiates the
+            // gradient's ENVELOPE part; the Fisher β-chain of log|A| is in the
+            // gradient only (an FD Hessian of the full gradient cost 2.3–3.7×
+            // the time for the same iterations), so difference the gradient
+            // with that term removed.
+            let exact = score
+                .inner
+                .log_det_beta_chain_hessian(&inner, theta, &score.s_blocks)
+                .is_some();
             let envelope_grad = |t: &Array1<f64>| -> Array1<f64> {
                 let (_, mut g) = score.value_and_grad(t).unwrap();
                 let fit = score.inner.fit(t).unwrap();
+                if exact {
+                    return g;
+                }
                 if let Some(chain) = score
                     .inner
                     .fisher_log_det_beta_chain(&fit, t, &score.s_blocks)
@@ -1383,10 +1402,8 @@ mod fd_match_tests {
         };
         let outer = NewtonWithHalving::new(opts);
         let fit = outer.minimize(&score, Array1::zeros(1)).unwrap();
-        // ELF Armijo inner: the `∂W/∂η` term is a central FD of the ELF
-        // sigmoid weight, so the analytic Hessian carries a small FD noise
-        // floor (measured ~2e-5 at the perturbed probe). Bar 1e-4 — inside
-        // the gate, comfortably above the noise.
-        assert_fd_match("elf_1d", &score, &fit.theta, 1e-4);
+        // The ELF inner gives the exact log|A| Hessian, so the analytic
+        // Hessian is the full one (measured ~1e-9 against FD).
+        assert_fd_match("elf_1d", &score, &fit.theta, 1e-6);
     }
 }

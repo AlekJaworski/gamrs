@@ -908,6 +908,20 @@ pub trait InnerSolver {
     ) -> Option<Vec<f64>> {
         None
     }
+
+    /// `∂²log|A|/∂ρ∂ρ'` paired with [`Self::fisher_log_det_beta_chain`]: the
+    /// penalties' curvature together with that of the weights, β̂ and `W`
+    /// moving with ρ to second order. `None` leaves the score's Hessian with
+    /// the first-order weight chain only.
+    #[allow(unused_variables)]
+    fn log_det_beta_chain_hessian(
+        &self,
+        fit: &Self::Fit,
+        rho: &Array1<f64>,
+        s_blocks: &[crate::design::PenaltyBlock],
+    ) -> Option<Array2<f64>> {
+        None
+    }
 }
 
 /// Coordinate system the score reports in. Used by downstream consumers
@@ -988,6 +1002,20 @@ pub trait ScoreDerivatives {
     /// keep the default `None` — counters are advisory, not load-bearing.
     fn stats(&self) -> Option<&crate::stats::FitStats> {
         None
+    }
+
+    /// A search that runs over successive ranges (`BracketedBrent`) calls
+    /// this before each one. A score that starts its fits from earlier
+    /// evaluations forgets the previous range's here, as qgam's `.brent`
+    /// starts each range with an empty store.
+    fn begin_range(&self) {}
+
+    /// mgcv's `score.scale` at θ, given the score there: the magnitude its
+    /// outer `newton` measures tolerances against (`gam.fit3.r`). `|score|`,
+    /// the REML value with a known scale, unless the score knows better.
+    #[allow(unused_variables)]
+    fn mgcv_score_scale(&self, theta: &Array1<f64>, score: f64) -> f64 {
+        score.abs()
     }
 }
 

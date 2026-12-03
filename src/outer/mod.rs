@@ -15,9 +15,13 @@ use ndarray_linalg::{Eigh, UPLO};
 
 pub mod brent;
 pub mod fast_reml;
+pub mod magic;
+pub mod mgcv_newton;
 mod step;
 
 pub use brent::{BracketedBrent, Brent};
+pub use magic::Magic;
+pub use mgcv_newton::MgcvNewton;
 
 use step::inf_norm;
 

@@ -139,12 +139,13 @@ pub(crate) struct ElfStart {
     pub beta: Array1<f64>,
 }
 
-pub(crate) fn elf_reml<S: LinearSolver>(
+pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
     prep: &PreparedDesign,
     y: ArrayView1<f64>,
     prior_weights: Option<ArrayView1<f64>>,
     loss: ElfLoss,
     start: ElfStart,
+    outer_solver: &O,
 ) -> Result<ElfReml<S>> {
     let inner = ArmijoElfInner::<S> {
         x_design: prep.x_design.clone(),
@@ -167,9 +168,6 @@ pub(crate) fn elf_reml<S: LinearSolver>(
         prep.log_pseudo_det_s_list.clone(),
     );
 
-    crate::outer::reject_unsupported_algorithm("quantile (ELF)")?;
-    let outer_solver =
-        NewtonWithHalving::new(crate::outer::resolve_tuning(&score.loss).to_newton_opts());
     let outer = outer_solver.minimize(&score, start.rho)?;
 
     let cold: GaussianInnerFit<S> = score.inner.fit(&outer.theta)?;
@@ -226,7 +224,9 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
         rho: Array1::zeros(prep.s_list.len()),
         beta,
     };
-    let reml = elf_reml::<S>(&prep, y_std.view(), prior_weights, loss, start)?;
+    crate::outer::reject_unsupported_algorithm("quantile (ELF)")?;
+    let outer = NewtonWithHalving::new(crate::outer::resolve_tuning(&loss).to_newton_opts());
+    let reml = elf_reml::<S, _>(&prep, y_std.view(), prior_weights, loss, start, &outer)?;
     Ok(elf_fitted_gam(prep, x.nrows(), reml, sigma, y_scale))
 }
 

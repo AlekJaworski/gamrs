@@ -92,26 +92,25 @@ fixture_tests! {
     qgam134_2d_skewed_lower_quantile_gcv => "qgam134_2d_skew_n500_q0.2_gcv",
 }
 
-/// The calibration is a function of variance ratios and the pilot is
-/// equivariant, so rescaling y rescales the fit and log σ shifts by log c,
-/// to the precision of the search.
+/// The pilot is equivariant in y, so `err` is unchanged when y is rescaled.
+/// The ELF fits are not exactly: mgcv's `newton` sets its tolerances from
+/// the REML score, which moves by `(n − Mp)·ln c`, so on a flat criterion the
+/// rescaled fits stop at slightly different λ, as qgam's do. log σ then
+/// shifts by `ln c` only to ~1e-3 and the curve agrees to ~1e-5 of its range.
 #[test]
-fn qgam_calibration_is_equivariant_in_y() {
+fn qgam_calibration_is_nearly_equivariant_in_y() {
     let fx = load("qgam_2d_skew_n500_q0.2");
     let (design, x, y) = problem(&fx);
     let c = 1000.0;
     let opts = QgamOpts::default();
     let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).unwrap();
     let (b, cb) = fit_quantile_qgam_with(&design, x.view(), (&y * c).view(), fx.tau, opts).unwrap();
-    // The ELF fits agree to ~1e-11 in the loss, which the flat optimum turns
-    // into log σ differences well inside Brent's tolerance (ε^¼ ≈ 1.2e-4).
-    let brent_tol = f64::EPSILON.powf(0.25);
+    assert!((cb.err - ca.err).abs() < 1e-9 * ca.err, "err {} vs {}", cb.err, ca.err);
     let shift = cb.log_sigma - ca.log_sigma - c.ln();
-    assert!(shift.abs() < 0.1 * brent_tol, "log σ {} vs {}", cb.log_sigma, ca.log_sigma);
-    assert!((cb.err - ca.err).abs() < 1e-9);
+    assert!(shift.abs() < 1e-2, "log σ {} vs {}", cb.log_sigma, ca.log_sigma);
     let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
     let off = pa.iter().zip(&pb).map(|(u, v)| (v / c - u).abs()).fold(0.0, f64::max);
-    assert!(off < 1e-6 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
+    assert!(off < 1e-4 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
 }
 
 /// The GCV score's gradient and Hessian against central differences of its
@@ -140,7 +139,9 @@ fn gcv_pilot_derivatives_match_finite_differences() {
 }
 
 /// qgam's `lsig`: a fixed log σ skips the calibration and fits there; at the
-/// calibrated value it reproduces the calibrated fit.
+/// calibrated value it reproduces the calibrated fit. Not bit for bit: the
+/// calibrated final fit warm-starts from the search's best fit and the fixed
+/// one starts cold, as in qgam, so they stop at slightly different λ.
 #[test]
 fn qgam_fixed_log_sigma_refits_the_calibrated_fit() {
     let fx = load("qgam_2d_skew_n500_q0.2_gcv");
@@ -152,5 +153,5 @@ fn qgam_fixed_log_sigma_refits_the_calibrated_fit() {
     assert_eq!(cb.log_sigma, ca.log_sigma);
     let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
     let off = pa.iter().zip(&pb).map(|(u, v)| (u - v).abs()).fold(0.0, f64::max);
-    assert!(off < 1e-8 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
+    assert!(off < 1e-5 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
 }

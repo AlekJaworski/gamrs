@@ -8,7 +8,14 @@
 //!    median-Laplace value `log √(σ̂²/8)`.
 //! 3. [`BracketedBrent`] minimises the calibration loss over log σ
 //!    ([`calibration`]); if a fit fails, `err` doubles up to 0.2, as qgam.
-//! 4. The final fit is the ELF REML fit at the chosen σ.
+//!    Each ELF fit starts where qgam's `.brent` starts it (from the nearest
+//!    fit of the current bracket, cold for its first) and runs mgcv's own
+//!    outer iteration ([`MgcvNewton`](crate::outer::MgcvNewton)); the GCV
+//!    pilot runs mgcv's `magic` ([`Magic`](crate::outer::Magic)). On a REML
+//!    plateau the fit is where mgcv's test stops it, so the loss, and the σ it
+//!    picks, depend on both.
+//! 4. The final fit is the ELF REML fit at the chosen σ, warm-started from
+//!    the lowest-loss evaluation. A given `log_sigma` skips 1–3.
 //!
 //! [`QgamPilot::Reml`] is qgam's `argGam = list(method = "REML")`. Deliberate
 //! difference from qgam: the SHASH fit inside `err` is solved to convergence
@@ -25,7 +32,7 @@ pub mod pilot;
 
 pub use pilot::QgamPilot;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
@@ -149,6 +156,7 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
             beta0: beta0.clone(),
             version,
             evaluations: RefCell::new(Vec::new()),
+            range_start: Cell::new(0),
         };
         let chosen = match fixed {
             Some(ls) => Ok(ls),

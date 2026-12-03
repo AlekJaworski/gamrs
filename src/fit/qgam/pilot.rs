@@ -11,10 +11,10 @@ use ndarray_linalg::InverseC;
 
 use crate::design::{shared_coef_groups, DesignStrategy, PreparedDesign};
 use crate::error::{GamrsError, Result};
-use crate::family::{gaussian_identity, Gaussian};
-use crate::fit::canonical::FamilyFit;
+use crate::fit::gaussian::fit_gaussian_from_prep_with;
 use crate::fit::{LambdaInit, MgcvInit};
-use crate::outer::{NewtonWithHalving, OuterTuning};
+use crate::inner::CholeskySolver;
+use crate::outer::{Magic, MgcvNewton};
 use crate::traits::{CoordsKind, OuterSolver, ScoreDerivatives};
 
 /// How the Gaussian pilot chooses its smoothing parameters (qgam's
@@ -60,14 +60,13 @@ pub(crate) fn fit_pilot<D: DesignStrategy>(
     y: ArrayView1<f64>,
 ) -> Result<Pilot> {
     match method {
+        // mgcv's own outer iteration, as for the ELF fits: a smooth heading
+        // to λ = ∞ stops where mgcv's test stops it, and its edf sets `err`.
         QgamPilot::Reml => {
-            let f = <Gaussian as FamilyFit<_, _>>::fit_from_prep(
-                gaussian_identity(),
-                design.prepare(x)?,
-                x,
-                y,
-                None,
-            )?;
+            let outer = MgcvNewton::default();
+            let f = crate::fit::fit_identifiable(design.prepare(x)?, None, |p| {
+                fit_gaussian_from_prep_with::<CholeskySolver, _>(p, x, y, None, Some(&outer))
+            })?;
             Ok(Pilot { beta: f.beta, scale: f.scale, edf_per_term: f.edf_per_term })
         }
         QgamPilot::Gcv => gcv_pilot(prep, y),
@@ -75,14 +74,17 @@ pub(crate) fn fit_pilot<D: DesignStrategy>(
 }
 
 /// The GCV fit, on `y` in units of its standard deviation (GCV's minimiser
-/// does not move when `y` is rescaled; its value scales by the square).
+/// does not move when `y` is rescaled; its value scales by the square), with
+/// mgcv's `magic` search.
 fn gcv_pilot(prep: &PreparedDesign, y: ArrayView1<f64>) -> Result<Pilot> {
     let y_scale = crate::fit::quantile::response_scale(y);
     let y_std = y.mapv(|v| v / y_scale);
     let score = GaussianGcv::new(&prep.x_design, y_std.view(), &prep.s_list);
     let rho0 = MgcvInit { weights: None }.init(y_std.view(), &prep.x_design, &prep.s_list);
-    let outer = NewtonWithHalving::new(OuterTuning::mgcv_default().to_newton_opts())
-        .minimize(&score, rho0)?;
+    // `magic`, the search `gam()` runs here, with its absolute tolerances
+    // seeing the score in the units of `y`.
+    let magic = Magic { value_unit: y_scale * y_scale, ..Magic::default() };
+    let outer = magic.minimize(&score, rho0)?;
     let at = score.solve(&outer.theta)?;
     let groups = shared_coef_groups(&prep.s_list, &vec![0; prep.s_list.len()]);
     let edf_per_term = groups

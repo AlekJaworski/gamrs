@@ -163,6 +163,7 @@ impl OuterSolver for BracketedBrent {
                 tol: self.tol,
                 a_tol: self.a_tol,
             };
+            score.begin_range();
             let (x, fx, n) = brent.run(score)?;
             evals += n;
             let width = (range.1 - range.0).abs();

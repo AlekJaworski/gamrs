@@ -122,6 +122,52 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
                 .collect(),
         )
     }
+
+    /// The exact `∂²log|A|/∂ρ∂ρ'`: `A` is the penalised Hessian of the ELF
+    /// objective, so it is the Newton form, with `∂²W/∂η² = u(1−6u)/(λ³σ)`,
+    /// `u = s(1−s)`. qgam's small σ makes the second-order weight terms
+    /// large; without them the outer Newton takes mgcv's gradient with a
+    /// different curvature.
+    fn log_det_beta_chain_hessian(
+        &self,
+        fit: &Self::Fit,
+        rho: &Array1<f64>,
+        s_blocks: &[crate::design::PenaltyBlock],
+    ) -> Option<Array2<f64>> {
+        let a1 = fit.dw_deta.clone()?;
+        let ElfLoss { tau, sigma, lambda } = self.family.loss;
+        let a2 = Array1::from_shape_fn(self.y.len(), |i| {
+            let s = crate::family::elf_parts(self.y[i], fit.eta[i], tau, sigma, lambda).sigmoid;
+            let u = s * (1.0 - s);
+            u * (1.0 - 6.0 * u) / (lambda.powi(3) * sigma)
+        });
+        let xs = self.x_design.split();
+        let a_inv = fit.a_inv_ref().clone();
+        let (eta1_per_term, tr_a_newton_inv_s_per_term) = (self.s_list.iter().zip(s_blocks).enumerate())
+            .map(|(k, (s_k, b))| {
+                let db = a_inv.dot(&b.s_dot(s_k.view(), fit.beta.view())) * (-rho[k].exp());
+                (xs.dot_vec(db.view()), b.trace(a_inv.view(), s_k.view()))
+            })
+            .unzip();
+        let tk = super::TkKKTInputs {
+            a1,
+            a2,
+            lev_uw: xs.leverage(a_inv.view()),
+            eta1_per_term,
+            tr_a_newton_inv_s_per_term,
+            a_newton_inv: a_inv,
+            log_det: None,
+            working_weights_sign: Array1::ones(self.y.len()),
+        };
+        Some(super::pirls::newton_log_det_rho_hessian(
+            &self.x_design,
+            &self.s_list,
+            s_blocks,
+            rho,
+            &fit.beta,
+            &tk,
+        ))
+    }
 }
 
 impl<S: LinearSolver> ArmijoElfInner<S> {

@@ -31,6 +31,18 @@ pub(crate) fn fit_gaussian_from_prep<S: LinearSolver>(
     y: ArrayView1<f64>,
     weights: Option<ArrayView1<f64>>,
 ) -> Result<FittedGam> {
+    fit_gaussian_from_prep_with::<S, NewtonWithHalving>(prep, x, y, weights, None)
+}
+
+/// [`fit_gaussian_from_prep`] with the joint (ρ, log φ) search run by
+/// `joint_solver` instead of gamrs's outer Newton.
+pub(crate) fn fit_gaussian_from_prep_with<S: LinearSolver, O: OuterSolver>(
+    prep: PreparedDesign,
+    x: ArrayView2<f64>,
+    y: ArrayView1<f64>,
+    weights: Option<ArrayView1<f64>>,
+    joint_solver: Option<&O>,
+) -> Result<FittedGam> {
     if prep.constraints.is_some() {
         return super::shape_constrained::fit_gaussian_constrained::<S>(prep, y, weights);
     }
@@ -41,7 +53,7 @@ pub(crate) fn fit_gaussian_from_prep<S: LinearSolver>(
         weights: weights.map(|w| w.to_owned()),
     }
     .init(y, &prep.x_design, &prep.s_list);
-    let (score, outer) = gaussian_reml::<S>(
+    let (score, outer) = gaussian_reml::<S, O>(
         &prep.x_design,
         &prep.s_list,
         &prep.rank_s_list,
@@ -50,6 +62,7 @@ pub(crate) fn fit_gaussian_from_prep<S: LinearSolver>(
         y,
         weights,
         rho0,
+        joint_solver,
     )?;
 
     let rho_hat = outer.theta.clone();
@@ -105,7 +118,7 @@ pub(crate) fn fit_gaussian_from_prep<S: LinearSolver>(
 /// and the shape-constrained one, which runs it on the design reduced to
 /// the null space of the binding constraint rows.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn gaussian_reml<S: LinearSolver>(
+pub(super) fn gaussian_reml<S: LinearSolver, O: OuterSolver>(
     x_design: &DesignMatrix,
     s_list: &[Array2<f64>],
     rank_s_list: &[usize],
@@ -114,6 +127,7 @@ pub(super) fn gaussian_reml<S: LinearSolver>(
     y: ArrayView1<f64>,
     weights: Option<ArrayView1<f64>>,
     rho0: Array1<f64>,
+    joint_solver: Option<&O>,
 ) -> Result<(GaussianScore<S>, OuterFit)> {
     let n_terms = s_list.len();
     let score = gaussian_score::<S>(
@@ -170,14 +184,17 @@ pub(super) fn gaussian_reml<S: LinearSolver>(
         let outer_solver = NewtonWithHalving::new(tuning.to_newton_opts());
         if null_scale > 0.0 && n > mp {
             let joint = JointScaleScore::new(&score, n, mp);
-            let joint_solver = NewtonWithHalving::new(crate::outer::NewtonOpts {
-                mgcv_indefinite: true,
-                ..tuning.to_newton_opts()
-            });
             let mut theta0 = Array1::<f64>::zeros(n_terms + 1);
             theta0.slice_mut(s![..n_terms]).assign(&rho0);
             theta0[n_terms] = (null_scale / 10.0).ln();
-            let fit = joint_solver.minimize(&joint, theta0)?;
+            let fit = match joint_solver {
+                Some(o) => o.minimize(&joint, theta0)?,
+                None => NewtonWithHalving::new(crate::outer::NewtonOpts {
+                    mgcv_indefinite: true,
+                    ..tuning.to_newton_opts()
+                })
+                .minimize(&joint, theta0)?,
+            };
             let rho = fit.theta.slice(s![..n_terms]).to_owned();
             // Report the profiled score at ρ̂ — what mgcv reports, and equal
             // to the joint one once τ has converged to log φ̂.

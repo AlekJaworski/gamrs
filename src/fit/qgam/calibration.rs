@@ -9,7 +9,7 @@
 //! posterior is calibrated. It is a value without a usable derivative, for a
 //! derivative-free outer solver.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use ndarray::{Array1, Array2, Axis};
 use ndarray_linalg::{Eigh, InverseC, UPLO};
@@ -18,6 +18,7 @@ use crate::design::{combined_s, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::ElfLoss;
 use crate::fit::quantile::{elf_reml, ElfReml, ElfStart};
+use crate::outer::MgcvNewton;
 use crate::fit::{LambdaInit, MgcvInit};
 use crate::inner::LinearSolver;
 use crate::traits::{CoordsKind, ScoreDerivatives};
@@ -40,6 +41,8 @@ pub(crate) struct CalFastLoss<'a> {
     pub version: QgamVersion,
     /// Every evaluation so far: `log σ`, its loss, and where its fit ended.
     pub evaluations: RefCell<Vec<(f64, f64, ElfStart)>>,
+    /// Where the current search range's evaluations begin.
+    pub range_start: Cell<usize>,
 }
 
 impl CalFastLoss<'_> {
@@ -51,10 +54,10 @@ impl CalFastLoss<'_> {
         }
     }
 
-    /// The end of the evaluation nearest `log_sigma`, if any.
+    /// The end of the current range's evaluation nearest `log_sigma`, if any.
     fn nearest_end(&self, log_sigma: f64) -> Option<ElfStart> {
         let evals = self.evaluations.borrow();
-        evals
+        evals[self.range_start.get()..]
             .iter()
             .min_by(|a, b| (a.0 - log_sigma).abs().total_cmp(&(b.0 - log_sigma).abs()))
             .map(|e| ElfStart {
@@ -65,10 +68,17 @@ impl CalFastLoss<'_> {
 
     /// A cold start at `log_sigma`, as `gam()` without `in.out` makes it:
     /// `beta0`, and mgcv's `initial.spg` smoothing parameters, `initial.sp`
-    /// on `√w·X` with `w` the ELF working weight `s(1−s)/(λσ)` at `X·beta0`.
+    /// on `√w·X` with `w` the ELF working weight `s(1−s)/(λσ)` at `mustart`.
+    /// qgam 2.0.0 passes `mustart = X·beta0`; 1.3.4 passes only the
+    /// coefficients, so `mustart` is `elf`'s own, the τ-quantile of `y`.
     pub fn cold_start(&self, log_sigma: f64) -> ElfStart {
         let loss = self.loss(log_sigma);
-        let mu = self.prep.x_design.dot(&self.beta0);
+        let mu = match self.version {
+            QgamVersion::V2_0_0 => self.prep.x_design.dot(&self.beta0),
+            QgamVersion::V1_3_4 => {
+                Array1::from_elem(self.y_std.len(), super::quantile_type7(self.y_std.clone(), self.tau))
+            }
+        };
         let w = Array1::from_shape_fn(mu.len(), |i| {
             let s = 1.0 / (1.0 + (-(self.y_std[i] - mu[i]) / loss.lambda).exp());
             s * (1.0 - s) / (loss.lambda * loss.sigma)
@@ -84,39 +94,42 @@ impl CalFastLoss<'_> {
         }
     }
 
+    /// The fit runs mgcv's own outer iteration: on a REML plateau the answer
+    /// is where mgcv's convergence test stops, not an optimum. Its tolerances
+    /// are relative to mgcv's REML, which on `y / y_scale` is ours shifted by
+    /// `(n − Mp)·log y_scale` (the density by `n`, the determinants by `Mp`).
     fn fit_from<S: LinearSolver>(&self, log_sigma: f64, start: ElfStart) -> Result<ElfReml<S>> {
-        elf_reml::<S>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start)
+        let outer = MgcvNewton {
+            score_offset: (self.y_std.len() - self.prep.mp) as f64 * self.y_scale.ln(),
+            ..MgcvNewton::default()
+        };
+        elf_reml::<S, _>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start, &outer)
     }
 
-    /// The ELF REML fit at `log_sigma`: the lower-REML of the fits from a
-    /// cold start and from the end of the nearest evaluation.
-    ///
-    /// qgam starts each fit from the nearest evaluation only, and the outer
-    /// optimum it lands on depends on that start. Near a REML plateau
-    /// (λ → ∞) a cold start stops early on the flat part, while a warm start
-    /// from a plateau point misses an interior optimum the cold start finds;
-    /// the loss, which reads A⁻¹, differs by a few percent between the two.
-    /// Keeping the better REML makes the loss a function of σ alone.
+    /// The ELF REML fit at `log_sigma`, started where qgam's `.brent`
+    /// starts it: from the end of the current range's nearest evaluation, or
+    /// cold for the range's first. The fit depends on its start (on a REML
+    /// plateau mgcv's test stops early), so the loss does too, as qgam's.
     pub fn fit<S: LinearSolver>(&self, log_sigma: f64) -> Result<ElfReml<S>> {
-        let cold = self.fit_from(log_sigma, self.cold_start(log_sigma));
-        let Some(warm_start) = self.nearest_end(log_sigma) else {
-            return cold;
-        };
-        match (cold, self.fit_from(log_sigma, warm_start)) {
-            (Ok(c), Ok(w)) => Ok(if w.outer.value < c.outer.value { w } else { c }),
-            (Ok(c), Err(_)) => Ok(c),
-            (Err(_), Ok(w)) => Ok(w),
-            (Err(e), Err(_)) => Err(e),
-        }
+        let start = self.nearest_end(log_sigma).unwrap_or_else(|| self.cold_start(log_sigma));
+        self.fit_from(log_sigma, start)
     }
 
     /// The fit `qgam()` returns at the chosen `log_sigma`: 2.0.0 refits from
-    /// the best evaluation; 1.3.4 fits cold.
+    /// the end of the lowest-loss evaluation; 1.3.4 (and either release
+    /// given `lsig`) fits cold.
     pub fn final_fit<S: LinearSolver>(&self, log_sigma: f64) -> Result<ElfReml<S>> {
-        match self.version {
-            QgamVersion::V2_0_0 => self.fit(log_sigma),
-            QgamVersion::V1_3_4 => self.fit_from(log_sigma, self.cold_start(log_sigma)),
-        }
+        let best = match self.version {
+            QgamVersion::V2_0_0 => {
+                let evals = self.evaluations.borrow();
+                evals.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| ElfStart {
+                    rho: e.2.rho.clone(),
+                    beta: e.2.beta.clone(),
+                })
+            }
+            QgamVersion::V1_3_4 => None,
+        };
+        self.fit_from(log_sigma, best.unwrap_or_else(|| self.cold_start(log_sigma)))
     }
 }
 
@@ -140,6 +153,10 @@ impl ScoreDerivatives for CalFastLoss<'_> {
         };
         self.evaluations.borrow_mut().push((log_sigma, value, end));
         Ok(value)
+    }
+
+    fn begin_range(&self) {
+        self.range_start.set(self.evaluations.borrow().len());
     }
 
     fn value_and_grad(&self, _: &Array1<f64>) -> Result<(f64, Array1<f64>)> {

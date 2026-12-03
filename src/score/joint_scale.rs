@@ -120,6 +120,22 @@ impl<S: LinearSolver> ScoreDerivatives for JointScaleScore<'_, S> {
     fn stats(&self) -> Option<&crate::stats::FitStats> {
         self.profiled.stats()
     }
+
+    /// `|log scale.est| + |score|`, with gam.fit3's `scale.est = D/(n − tr A)`
+    /// at ρ (not `e^τ`).
+    fn mgcv_score_scale(&self, theta: &Array1<f64>, score: f64) -> f64 {
+        use crate::traits::InnerSolver;
+        let (rho, _) = Self::split(theta);
+        let Ok(fit) = self.profiled.inner.fit(&rho) else {
+            return score.abs();
+        };
+        let tr_a = fit.p as f64
+            - (self.profiled.s_list.iter().zip(&rho))
+                .map(|(s, r)| r.exp() * fit.trace_a_inv(s.view()))
+                .sum::<f64>();
+        let n = self.n_minus_mp + self.profiled.mp as f64;
+        (fit.rss / (n - tr_a)).ln().abs() + score.abs()
+    }
 }
 
 #[cfg(test)]

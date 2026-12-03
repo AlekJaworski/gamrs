@@ -14,12 +14,34 @@ is locked. Versions correspond to the published PyPI wheels.
   `QgamOpts { pilot: QgamPilot::Reml, .. }`) is qgam's
   `argGam = list(method = "REML")`. The GCV score is a Gaussian
   `ScoreDerivatives` (analytic gradient and Hessian, checked against finite
-  differences) used only by this pilot. On five real datasets (n ≈ 2000,
-  qu 0.1 and 0.98, qgam's defaults) the curve gap to qgam 2.0.0 falls from
-  0.009–0.15% to at most 0.0017%.
-- The ELF fits inside the calibration start where mgcv's `initial.spg`
-  would, from the starting coefficients' working weights (on a 1-smooth
-  `k = 30` model at qu 0.98 the gap to qgam 2.0.0 went from 0.082% to 0.061%).
+  differences) used only by this pilot.
+- **The qgam calibration runs mgcv's own outer searches and qgam's starts.**
+  On a REML plateau (a smooth heading to λ = ∞) the fit is where mgcv's
+  convergence test stops, not an optimum, so the calibration loss and the σ
+  it picks depend on the search and its start. The ELF fits now run a port
+  of mgcv's `newton` (`gamrs::outer::MgcvNewton`), the GCV pilot a port of
+  mgcv's `magic` (`gamrs::outer::Magic`), and the REML pilot `newton` too.
+  Each ELF fit starts as qgam's `.brent` starts it: from the fit nearest in
+  log σ within the current bracket, cold (mgcv's `initial.spg` at the
+  starting coefficients' working weights; for 1.3.4 at `elf`'s own
+  `mustart`, the τ-quantile of y) for the bracket's first. The final fit
+  warm-starts from the lowest-loss evaluation (2.0.0) or fits cold (1.3.4).
+  Max curve gap to qgam, qgam's defaults, both pilots:
+
+  | Data | vs 2.0.0 (was) | vs 1.3.4 (was) |
+  |---|---|---|
+  | five real datasets, n ≈ 2000, qu 0.1 and 0.98 | ≤ 0.00026% (0.0017%) | ≤ 0.00012% (0.0016%) |
+  | 1-smooth `k = 30`, qu 0.1 | < 0.00005% | < 0.00005% |
+  | 1-smooth `k = 30`, qu 0.98 | ≤ 0.0026% (0.061%) | < 0.00005% (0.0035%) |
+  | 4-smooth `k = 5`, qu 0.95 | ≤ 0.0004% | ≤ 0.0004% (0.024%) |
+  | 2-smooth `k = 5`, qu 0.95 | 0.0001% | 0.0001% |
+
+  log σ agrees to within 7e-5 everywhere (mostly ~1e-6) and `err` to
+  1e-5–8e-5 relative. gamrs takes 0.03–0.29 s per fit where qgam takes
+  0.3–3.7 s. mgcv's tolerances are not scale-free, so neither is this path:
+  rescaling y by 1000 moves log σ by `ln 1000` only to ~1e-3, as in qgam.
+  As in mgcv, a search that ends because no halving lowers the score
+  (mgcv's "step failed") reports `converged = false`.
 - `gamrs::fit_quantile_qgam_with(design, x, y, tau, QgamOpts)` takes the
   qgam release and the pilot; `fit_quantile_qgam` keeps `qgam()`'s defaults.
 
@@ -28,14 +50,23 @@ is locked. Versions correspond to the published PyPI wheels.
 - **`qgam_version="1.3.4"`** (Rust: `QgamVersion::V1_3_4`) follows qgam
   1.3.4's calibration where it differs from 2.0.0: the starting coefficients
   (the pilot moved by the τ-quantile of its residuals), `err`'s degrees of
-  freedom (no intercept), the sandwich loss's inverses, and a cold final fit.
-  Against qgam 1.3.4 the curve gap is at most 0.0016% on the five datasets,
-  0.0035% on a 1-smooth `k = 30` model (qu 0.1 and 0.98) and 0.024% on a
-  4-smooth `k = 5` model (qu 0.95); with the 2.0.0 path it was 0.1–1.5%.
-  Fixtures for both releases and both pilots are in `tests/fixtures/qgam*`.
+  freedom (no intercept), the sandwich loss's inverses, its cold starts and
+  a cold final fit. Gaps to qgam 1.3.4 are in the table above; with the
+  2.0.0 path they were 0.1–1.5%. Fixtures for both releases and both pilots
+  are in `tests/fixtures/qgam*`.
+- **A fixed log σ** (Rust: `QgamOpts { log_sigma: Some(..), .. }`; the
+  `fit_quantile_qgam` binding's `log_sigma`) is qgam's `lsig`: the
+  calibration is skipped and the ELF fit made there.
 
 ### Fixed
 
+- **The REML Hessian of quantile (ELF) fits was wrong at small σ**, by up
+  to 2× at the σ qgam picks. It left out the second-order terms of
+  `log|A|` (the ELF weights move with η, and their first and second
+  derivatives enter); the outer Newton of every quantile fit used it. It is
+  now exact: it matches central differences of the gradient to ~1e-9 and
+  mgcv's REML Hessian to 8e-8. The CV σ path keeps its own outer search;
+  its parity tests pass unchanged.
 - **A single term on a column other than the first fitted the first
   column.** `Gam(terms=[CrTerm(1)]).fit(X, y)` with several columns in `X`
   went through the single-smooth path, which reads column 0.
