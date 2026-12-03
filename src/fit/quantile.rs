@@ -113,7 +113,7 @@ fn derive_elf_sigma_lambda(
 }
 
 /// Population standard deviation of `y`, or 1 when it is zero or not finite.
-fn response_scale(y: ArrayView1<f64>) -> f64 {
+pub(crate) fn response_scale(y: ArrayView1<f64>) -> f64 {
     let n = y.len().max(1) as f64;
     let mean = y.sum() / n;
     let sd = (y.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / n).sqrt();

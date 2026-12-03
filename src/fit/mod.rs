@@ -55,6 +55,7 @@ pub mod gaussian;
 #[cfg(feature = "persistence")]
 mod persistence;
 pub(crate) mod profile_shape;
+pub mod qgam;
 pub mod quantile;
 pub mod shape_constrained;
 pub mod shash;
@@ -65,6 +66,7 @@ pub use canonical::{
 };
 pub use driver::{ExplicitInit, LambdaInit, MgcvInit, SmartInit, ZeroInit};
 pub use gaulss::{fit_gaulss, GaulssFit, GaulssOpts};
+pub use qgam::{fit_quantile_qgam, QgamCalibration};
 pub use shash::{fit_shash, ShashGamFit, ShashGamOpts};
 
 /// Link kind tag carried on the [`FittedGam`] so `predict_ci` /

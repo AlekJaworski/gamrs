@@ -69,9 +69,9 @@ pub use design::{
 pub use error::{GamrsError, Result};
 pub use family::{ocat_init_theta, OcatLoss, OcatVariance};
 pub use fit::{
-    fit, fit_bam, fit_gaulss, fit_shash, fit_with, fit_with_design, fit_with_solver, FamilyFit,
+    fit, fit_bam, fit_gaulss, fit_quantile_qgam, fit_shash, fit_with, fit_with_design, fit_with_solver, FamilyFit,
     FamilyFitWithSolver, FitWithProfile, FittedGam, GaulssFit, GaulssOpts, LinkKind, PredictScale,
-    ShashGamFit, ShashGamOpts,
+    QgamCalibration, ShashGamFit, ShashGamOpts,
 };
 pub use inner::{CholeskySolver, LinearSolver, LuSolver};
 pub use score::{FixedAtOneProfile, MgcvTwoSigmaProfile, OwnedByLossProfile, Profile};

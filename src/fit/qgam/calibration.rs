@@ -1,0 +1,216 @@
+//! qgam's `calFast` calibration loss for the ELF learning rate σ
+//! (Fasiolo et al. 2021, §3.2; qgam `.objFunLearnFast`, `.sandwichLoss`,
+//! `.biasedCov`, `.invert_psdef_matrix`; qgam 2.0.0).
+//!
+//! At a given log σ the ELF REML fit gives the posterior variance of each
+//! fitted quantile, `xᵢ'A⁻¹xᵢ`. The loss compares it with a sandwich
+//! variance built from the spread of the per-observation scores, and is
+//! smallest where the two agree: the learning rate at which the Gibbs
+//! posterior is calibrated. It is a value without a usable derivative, for a
+//! derivative-free outer solver.
+
+use std::cell::RefCell;
+
+use ndarray::{Array1, Array2, Axis};
+use ndarray_linalg::{Eigh, UPLO};
+
+use crate::design::{combined_s, PreparedDesign};
+use crate::error::{GamrsError, Result};
+use crate::family::ElfLoss;
+use crate::fit::quantile::{elf_reml, ElfReml, ElfStart};
+use crate::inner::LinearSolver;
+use crate::traits::{CoordsKind, ScoreDerivatives};
+
+/// The calibration loss over `θ = [log σ]`, with σ in the units of `y`.
+/// The fits are made on `y / y_scale`, where the loss is the same: it is a
+/// function of ratios of variances.
+pub(crate) struct CalFastLoss<'a> {
+    pub prep: &'a PreparedDesign,
+    pub y_std: Array1<f64>,
+    pub y_scale: f64,
+    pub tau: f64,
+    /// The ELF loss smoothness `co`, in the units of `y`.
+    pub co: f64,
+    /// Where the first fit starts.
+    pub start: ElfStart,
+    /// Every evaluation so far: `log σ`, its loss, and where its fit ended.
+    pub evaluations: RefCell<Vec<(f64, f64, ElfStart)>>,
+}
+
+impl CalFastLoss<'_> {
+    pub fn loss(&self, log_sigma: f64) -> ElfLoss {
+        ElfLoss {
+            tau: self.tau,
+            sigma: log_sigma.exp() / self.y_scale,
+            lambda: self.co / self.y_scale,
+        }
+    }
+
+    /// The end of the evaluation nearest `log_sigma`, if any.
+    fn nearest_end(&self, log_sigma: f64) -> Option<ElfStart> {
+        let evals = self.evaluations.borrow();
+        evals
+            .iter()
+            .min_by(|a, b| (a.0 - log_sigma).abs().total_cmp(&(b.0 - log_sigma).abs()))
+            .map(|e| ElfStart {
+                rho: e.2.rho.clone(),
+                beta: e.2.beta.clone(),
+            })
+    }
+
+    /// The ELF REML fit at `log_sigma`: the lower-REML of the fits from the
+    /// first start and from the end of the nearest evaluation.
+    ///
+    /// qgam starts each fit from the nearest evaluation only, and the outer
+    /// optimum it lands on depends on that start. Near a REML plateau
+    /// (λ → ∞) a cold start stops early on the flat part, while a warm start
+    /// from a plateau point misses an interior optimum the cold start finds;
+    /// the loss, which reads A⁻¹, differs by a few percent between the two.
+    /// Keeping the better REML makes the loss a function of σ alone.
+    pub fn fit<S: LinearSolver>(&self, log_sigma: f64) -> Result<ElfReml<S>> {
+        let at = |start: ElfStart| {
+            elf_reml::<S>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start)
+        };
+        let first = ElfStart {
+            rho: self.start.rho.clone(),
+            beta: self.start.beta.clone(),
+        };
+        let cold = at(first);
+        let Some(warm_start) = self.nearest_end(log_sigma) else {
+            return cold;
+        };
+        match (cold, at(warm_start)) {
+            (Ok(c), Ok(w)) => Ok(if w.outer.value < c.outer.value { w } else { c }),
+            (Ok(c), Err(_)) => Ok(c),
+            (Err(_), Ok(w)) => Ok(w),
+            (Err(e), Err(_)) => Err(e),
+        }
+    }
+}
+
+impl ScoreDerivatives for CalFastLoss<'_> {
+    fn dim(&self) -> usize {
+        1
+    }
+
+    fn coords(&self) -> CoordsKind {
+        CoordsKind::Identity
+    }
+
+    fn value(&self, theta: &Array1<f64>) -> Result<f64> {
+        let log_sigma = theta[0];
+        let reml = self.fit::<crate::inner::CholeskySolver>(log_sigma)?;
+        let loss = self.loss(log_sigma);
+        let value = sandwich_loss(self.prep, self.y_std.view(), &loss, &reml)?;
+        let end = ElfStart {
+            rho: reml.outer.theta.clone(),
+            beta: reml.fit.beta.clone(),
+        };
+        self.evaluations.borrow_mut().push((log_sigma, value, end));
+        Ok(value)
+    }
+
+    fn value_and_grad(&self, _: &Array1<f64>) -> Result<(f64, Array1<f64>)> {
+        Err(no_derivatives())
+    }
+
+    fn value_grad_hess(&self, _: &Array1<f64>) -> Result<(f64, Array1<f64>, Array2<f64>)> {
+        Err(no_derivatives())
+    }
+}
+
+fn no_derivatives() -> GamrsError {
+    GamrsError::InvalidParameter(
+        "the qgam calibration loss has no derivatives: minimise it with a derivative-free solver"
+            .into(),
+    )
+}
+
+/// qgam's `.sandwichLoss` with the `.biasedCov` mixture, at one ELF fit.
+fn sandwich_loss<S: LinearSolver>(
+    prep: &PreparedDesign,
+    y: ndarray::ArrayView1<f64>,
+    loss: &ElfLoss,
+    reml: &ElfReml<S>,
+) -> Result<f64> {
+    let x: &Array2<f64> = &prep.x_design;
+    let (n, p) = x.dim();
+    let nf = n as f64;
+    let fit = &reml.fit;
+    // Model-matrix rank: aliased columns are fitted as zero with zero variance.
+    let rank = p - (0..p).filter(|&i| fit.beta[i] == 0.0 && fit.a_inv_ref()[[i, i]] == 0.0).count();
+
+    // Posterior variance of each fitted quantile.
+    let var_post = row_quadratic(x, fit.a_inv_ref());
+
+    // Score of each observation's log-likelihood wrt η (identity link):
+    // (F(y; μ, co) − 1 + τ)/σ with F the logistic CDF.
+    let l1: Array1<f64> = Array1::from_shape_fn(n, |i| {
+        let s = 1.0 / (1.0 + (-(y[i] - fit.mu[i]) / loss.lambda).exp());
+        (s - 1.0 + loss.tau) / loss.sigma
+    });
+
+    // cov(l1ᵢ·xᵢ) two ways: empirically, and assuming l1 independent of x;
+    // mixed by how many effective observations the scores carry.
+    let ess = l1.iter().map(|v| v.abs()).sum::<f64>().powi(2) / l1.iter().map(|v| v * v).sum::<f64>();
+    let alpha = (ess / (p * p) as f64).min(1.0);
+    let x_mean = x.mean_axis(Axis(0)).expect("non-empty design");
+    let exxt = x.t().dot(x) / nf;
+    let exext = outer(&x_mean, &x_mean);
+    let (l1_mean, l1_sq) = (l1.mean().unwrap_or(0.0), l1.mapv(|v| v * v).mean().unwrap_or(0.0));
+    let v_indep = &exxt * l1_sq - &exext * (l1_mean * l1_mean);
+    let grads = x * &l1.view().insert_axis(Axis(1));
+    let g_mean = grads.mean_axis(Axis(0)).expect("non-empty design");
+    let centred = &grads - &g_mean.view().insert_axis(Axis(0));
+    let v_emp = centred.t().dot(&centred) / (nf - 1.0);
+    let v_score = (v_emp * alpha + v_indep * (1.0 - alpha)) * nf;
+
+    // Observed information and penalty, then the sandwich precision.
+    let ofi = prep.x_design.split().xtwx(fit.working_weights.view());
+    let penalty = combined_s(&prep.s_list, &reml.outer.theta, p);
+    let i_v = invert_psdef(&v_score, rank)?;
+    let i_s = ofi.dot(&i_v).dot(&ofi) + penalty;
+    let var_sand = row_quadratic(x, &invert_psdef(&i_s, rank)?);
+
+    let (mut total, mut count) = (0.0, 0usize);
+    for (&vp, &vs) in var_post.iter().zip(var_sand.iter()) {
+        if vp == 0.0 && vs == 0.0 {
+            continue;
+        }
+        total += (vs / vp + (vp / vs).ln()).sqrt();
+        count += 1;
+    }
+    Ok(total / count as f64)
+}
+
+/// qgam's `.invert_psdef_matrix`: pseudo-inverse of a PSD matrix of rank at
+/// most `rank` after unit-diagonal scaling, dropping eigenvalues below 1e-6
+/// of the largest.
+fn invert_psdef(s: &Array2<f64>, rank: usize) -> Result<Array2<f64>> {
+    let d: Array1<f64> = s.diag().mapv(|v| v.powf(-0.5));
+    let scaled = s * &outer(&d, &d);
+    let (vals, vecs) = scaled
+        .eigh(UPLO::Lower)
+        .map_err(|e| GamrsError::Linalg(format!("calibration eigen-decomposition: {e}")))?;
+    // eigh sorts ascending; keep the largest.
+    let top = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let keep = vals.iter().filter(|&&v| v > top * 1e-6).count().min(rank);
+    let p = s.nrows();
+    let mut q = Array2::<f64>::zeros((keep, p));
+    for (k, j) in (p - keep..p).rev().enumerate() {
+        let scale = vals[j].sqrt();
+        for c in 0..p {
+            q[[k, c]] = vecs[[c, j]] / scale * d[c];
+        }
+    }
+    Ok(q.t().dot(&q))
+}
+
+/// `diag(X M X')`.
+fn row_quadratic(x: &Array2<f64>, m: &Array2<f64>) -> Array1<f64> {
+    (x.dot(m) * x).sum_axis(Axis(1))
+}
+
+fn outer(a: &Array1<f64>, b: &Array1<f64>) -> Array2<f64> {
+    Array2::from_shape_fn((a.len(), b.len()), |(i, j)| a[i] * b[j])
+}

@@ -1901,6 +1901,48 @@ fn fit_gaulss<'py>(
     ))
 }
 
+/// SHASH maximum likelihood `[μ, log σ, ε, log δ]` of a sample, from
+/// qgam's start, solved to convergence (the solver behind qgam's `err`).
+#[pyfunction]
+fn shash_mle(r: PyReadonlyArray1<'_, f64>) -> PyResult<Vec<f64>> {
+    crate::fit::qgam::err::fit_shash(r.as_array()).map(|p| p.to_vec()).map_err(map_err)
+}
+
+/// qgam's `.getErrParam` for quantile `tau`, from standardised pilot
+/// residuals `r` and the pilot's degrees of freedom `d`.
+#[pyfunction]
+fn qgam_err_param(r: PyReadonlyArray1<'_, f64>, d: f64, tau: f64) -> PyResult<f64> {
+    crate::fit::qgam::err::err_param(r.as_array(), d, tau).map_err(map_err)
+}
+
+/// Fit the `tau` quantile with the ELF learning rate σ calibrated as qgam's
+/// `tuneLearnFast` does (see `gamrs::fit_quantile_qgam`). Returns the fit and
+/// the calibration: `{log_sigma, err, co, evaluations: [(log σ, loss)]}`.
+#[pyfunction]
+#[pyo3(signature = (x, y, terms, tau))]
+fn fit_quantile_qgam<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    terms: Bound<'py, pyo3::types::PyList>,
+    tau: f64,
+) -> PyResult<(PyFittedGam, Bound<'py, pyo3::types::PyDict>)> {
+    let x_owned: Array2<f64> = x.as_array().to_owned();
+    let y_owned: Array1<f64> = y.as_array().to_owned();
+    let design = Additive {
+        terms: build_term_specs(&terms)?,
+    };
+    let (fit, cal) = py
+        .detach(move || crate::fit::fit_quantile_qgam(&design, x_owned.view(), y_owned.view(), tau))
+        .map_err(map_err)?;
+    let info = pyo3::types::PyDict::new(py);
+    info.set_item("log_sigma", cal.log_sigma)?;
+    info.set_item("err", cal.err)?;
+    info.set_item("co", cal.co)?;
+    info.set_item("evaluations", cal.evaluations)?;
+    Ok((PyFittedGam { inner: fit }, info))
+}
+
 // =============================================================================
 // PyShashGamFit — Python-visible wrapper around the Rust `ShashGamFit`.
 // =============================================================================
@@ -2119,6 +2161,9 @@ fn _gamrs_native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fit, m)?)?;
     m.add_function(wrap_pyfunction!(fit_additive, m)?)?;
     m.add_function(wrap_pyfunction!(fit_gaulss, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_quantile_qgam, m)?)?;
+    m.add_function(wrap_pyfunction!(shash_mle, m)?)?;
+    m.add_function(wrap_pyfunction!(qgam_err_param, m)?)?;
     m.add_function(wrap_pyfunction!(fit_shash, m)?)?;
     m.add_function(wrap_pyfunction!(set_outer_tuning_override, m)?)?;
     m.add_function(wrap_pyfunction!(set_outer_algorithm, m)?)?;

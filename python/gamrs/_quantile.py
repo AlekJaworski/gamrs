@@ -39,14 +39,14 @@ from __future__ import annotations
 import dataclasses
 import statistics
 import warnings
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Union
 
 import numpy as np
 
 from . import _gamrs_native
 from ._coerce import to_1d_array, to_2d_with_columns
 from ._fitter import Gam, _resolve_term_cols
-from ._low_level import CrStableTerm, CrTerm, TeTerm
+from ._low_level import CrStableTerm, CrTerm, TeTerm, _term_to_tuple
 
 
 def _pinball(y: np.ndarray, y_pred: np.ndarray, tau: float) -> float:
@@ -346,7 +346,7 @@ def fit_quantile(
     design: str = "cr",
     seed: int = 0,
     xatol: float = 0.05,
-    sigma: Optional[float] = None,
+    sigma: Optional[Union[float, str]] = None,
     coverage_calibrate: bool = False,
     preset: Optional[str] = None,
     terms: Optional[Sequence[Any]] = None,
@@ -370,7 +370,11 @@ def fit_quantile(
       seed: RNG seed for fold construction.
       xatol: Brent tolerance on ``log σ`` (default 0.05).
       sigma: if given, skip CV and fit at this σ directly (escape hatch
-        for callers that already have a tuned σ̂).
+        for callers that already have a tuned σ̂). ``"qgam"`` calibrates σ
+        as ``qgam::qgam`` does by default (qgam 2.0.0 ``tuneLearnFast``,
+        REML pilot), in Rust; ``K_folds`` / ``brent_bracket`` / ``seed`` /
+        ``xatol`` do not apply, and the calibration is on
+        ``qgam_calibration_``. Needs ``design='cr'`` or ``terms``.
       coverage_calibrate: if True, after the fit shift the intercept so the
         empirical training coverage matches τ (qgam-style coverage
         calibration, ported from mgcv_rust). Cheap post-fit step.
@@ -399,6 +403,8 @@ def fit_quantile(
     """
     if not 0.0 < tau < 1.0:
         raise ValueError(f"tau must be in (0, 1); got tau={tau}")
+    if isinstance(sigma, str) and sigma != "qgam":
+        raise ValueError(f"sigma must be a number or 'qgam'; got {sigma!r}")
 
     # Preset resolution mirrors mgcv_rust._quantile.fit_quantile.
     use_shash = False
@@ -431,6 +437,11 @@ def fit_quantile(
     # fast_oos σ: qgam-faithful SHASH err-param (closes the extreme-tail gap
     # the bare Rust σ heuristic leaves at τ≳0.95). co=0.0 → defer to the Rust
     # heuristic (degenerate pilot or scipy absent).
+    if sigma == "qgam":
+        return _fit_quantile_qgam(
+            x_2d_contig, y_contig, float(tau), int(k), design, resolved_terms, coverage_calibrate
+        )
+
     co_val: Optional[float] = None
     if use_shash:
         co_val = _shash_co(
@@ -478,6 +489,35 @@ def fit_quantile(
     g.tune_info_ = info  # type: ignore[attr-defined]
     g.coverage_shift_ = coverage_shift  # type: ignore[attr-defined]
     g.co_ = co_val  # type: ignore[attr-defined]  # qgam ELF scale (=σ̂); None if not fast_oos
+    return g
+
+
+def _fit_quantile_qgam(
+    x: np.ndarray,
+    y: np.ndarray,
+    tau: float,
+    k: int,
+    design: str,
+    terms: Optional[list[Any]],
+    coverage_calibrate: bool,
+) -> Gam:
+    """`fit_quantile(sigma="qgam")`: the native qgam-calibrated ELF fit."""
+    if terms is None:
+        if design != "cr":
+            raise ValueError("sigma='qgam' supports design='cr' or explicit terms")
+        terms = [CrTerm(i, k=k) for i in range(x.shape[1])]
+    native, info = _gamrs_native.fit_quantile_qgam(x, y, [_term_to_tuple(t) for t in terms], tau)
+    g = Gam._wrap_native_fitted(native)
+    g.family, g._gamrs_family, g.terms = "quantile", "elf", list(terms)
+    coverage_shift = (
+        _calibrate_quantile_intercept(g._fitted, x, y, tau) if coverage_calibrate else None
+    )
+    g.sigma_ = float(np.exp(info["log_sigma"]))  # type: ignore[attr-defined]
+    g.tau_ = tau  # type: ignore[attr-defined]
+    g.tune_info_ = None  # type: ignore[attr-defined]
+    g.coverage_shift_ = coverage_shift  # type: ignore[attr-defined]
+    g.co_ = float(info["co"])  # type: ignore[attr-defined]
+    g.qgam_calibration_ = info  # type: ignore[attr-defined]
     return g
 
 

@@ -59,7 +59,8 @@ More in [docs/quickstart.md](docs/quickstart.md).
 
 **Families:** `gaussian`, `binomial`, `poisson`, `quasipoisson`, `quasibinomial`,
 `Gamma`, `inverse_gaussian`, `nb`, `tw`, `scat`, `ocat`. Also quantile
-regression in the style of `qgam` (`fit_quantile`) and the location–scale
+regression in the style of `qgam` (`fit_quantile`; `sigma="qgam"` calibrates
+the learning rate as `qgam()` does) and the location–scale
 families `gaulss` (`fit_gaulss`) and `shash` (`fit_shash`).
 
 Fitted models expose `predict`, `predict_ci`, `coef_`, `vcov_`, `edf_`,
