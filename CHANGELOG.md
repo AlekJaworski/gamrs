@@ -5,9 +5,7 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project is in
 beta (`0.x`), so minor bumps may carry breaking changes until the 1.0 surface
 is locked. Versions correspond to the published PyPI wheels.
 
-## [0.22.0rc1] — 2026-12-03
-
-Pre-release.
+## [0.22.0] — 2026-12-03
 
 ### Added
 
@@ -21,7 +19,13 @@ Pre-release.
   synthetic fixtures match `err` to 1e-6 and the curve to 5e-7 of max|y|; on
   five real datasets (n ≈ 2000, qu 0.1 and 0.98) the curve gap falls from
   0.5–3.9% (5-fold CV σ) to 0.01–0.14%, at 0.4–1.9 s a fit against qgam's
-  1.0–4.2 s.
+  1.0–4.2 s. On a 4-smooth `k = 5` quantile model (qu 0.95, REML, 888 rows
+  plus 240 held-out points) the curve is within 0.0095% of qgam 2.0.0's (CV σ:
+  18%), and within 0.043% on its 2-smooth fallback.
+  qgam 1.3.4 differs from 2.0.0 in this calibration (the sandwich
+  pseudo-inverse, the intercept in `err`'s degrees of freedom, the starting
+  coefficients); its curves are 0.1–1.5% from 2.0.0's on the same data, so
+  gamrs is that far from 1.3.4 too.
   Differences from qgam, on purpose: the pilot is REML (qgam's default is
   GCV.Cp); the SHASH fit is solved to convergence; each loss evaluation keeps
   the lower-REML of a cold and a warm ELF fit, where qgam's warm start alone
