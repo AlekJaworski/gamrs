@@ -2,7 +2,8 @@
 //! with known minima: a convex quadratic, which both must reach, and a
 //! plateau (one axis's score falling ever more slowly towards +∞), where
 //! `newton` must stop on its convergence test with a small gradient and
-//! `magic` must push that axis on towards +∞ at the end.
+//! `magic` must push that axis on towards +∞ at the end. Both report
+//! `converged` only where mgcv's gradient test holds.
 
 use ndarray::{array, Array1, Array2};
 
@@ -16,8 +17,10 @@ struct Quadratic {
     c: Array1<f64>,
 }
 
-/// `(θ₀ − 1)² + e^{−θ₁}`: the minimum in θ₁ is at +∞.
-struct Plateau;
+/// `(θ₀ − 1)² + e^{−θ₁} + level`: the minimum in θ₁ is at +∞.
+struct Plateau {
+    level: f64,
+}
 
 impl ScoreDerivatives for Quadratic {
     fn dim(&self) -> usize {
@@ -47,7 +50,7 @@ impl ScoreDerivatives for Plateau {
         CoordsKind::Identity
     }
     fn value(&self, t: &Array1<f64>) -> Result<f64> {
-        Ok((t[0] - 1.0).powi(2) + (-t[1]).exp())
+        Ok((t[0] - 1.0).powi(2) + (-t[1]).exp() + self.level)
     }
     fn value_and_grad(&self, t: &Array1<f64>) -> Result<(f64, Array1<f64>)> {
         Ok((self.value(t)?, array![2.0 * (t[0] - 1.0), -(-t[1]).exp()]))
@@ -60,8 +63,8 @@ impl ScoreDerivatives for Plateau {
 
 // On an exact quadratic the step after the minimum is ~0 and no halving can
 // lower the score, so mgcv ends that search "step failed" (and warns) rather
-// than "full convergence"; the ports report it as `converged = false` too.
-// The tests therefore check where the search stops, not that flag.
+// than "full convergence". At a point that already passes the gradient test
+// that failure is benign, and the ports report `converged = true`.
 
 fn quadratic() -> Quadratic {
     Quadratic { h: array![[4.0, 1.0], [1.0, 2.0]], c: array![1.5, -2.0] }
@@ -72,6 +75,7 @@ fn newton_reaches_a_quadratic_minimum() {
     let q = quadratic();
     let fit = MgcvNewton::default().minimize(&q, array![-3.0, 4.0]).unwrap();
     assert!((&fit.theta - &q.c).iter().all(|d| d.abs() < 1e-8), "{:?}", fit.theta);
+    assert!(fit.converged);
 }
 
 #[test]
@@ -79,22 +83,38 @@ fn magic_reaches_a_quadratic_minimum() {
     let q = quadratic();
     let fit = Magic::default().minimize(&q, array![-3.0, 4.0]).unwrap();
     assert!((&fit.theta - &q.c).iter().all(|d| d.abs() < 1e-6), "{:?}", fit.theta);
+    assert!(fit.converged);
 }
+
+// mgcv's gradient test is every |gradient| ≤ 5·conv.tol·score.scale, with
+// score.scale = |score| for these scores.
 
 #[test]
 fn newton_stops_on_a_plateau_with_a_small_gradient() {
-    let fit = MgcvNewton::default().minimize(&Plateau, array![0.0, 0.0]).unwrap();
+    let fit = MgcvNewton::default().minimize(&Plateau { level: 3.0 }, array![0.0, 0.0]).unwrap();
     assert!((fit.theta[0] - 1.0).abs() < 1e-6);
-    // mgcv's test: every |gradient| ≤ 5·conv.tol·score.scale, with
-    // score.scale = |score| here and the score ≈ 0, so the 1 floor is gone:
-    // the stop is where e^{−θ₁} itself is ~1e-6 or less.
     assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
-    assert!(fit.grad_norm < 1e-5);
+    assert!(fit.grad_norm <= 5.0 * 1e-6 * fit.value);
+    assert!(fit.converged);
+}
+
+/// With the score itself heading to 0 the gradient test can never pass: the
+/// search walks on until no halving lowers the score, and that step failure
+/// is reported as not converged.
+#[test]
+fn newton_on_a_vanishing_plateau_ends_unconverged() {
+    let fit = MgcvNewton::default().minimize(&Plateau { level: 0.0 }, array![0.0, 0.0]).unwrap();
+    assert!((fit.theta[0] - 1.0).abs() < 1e-6);
+    assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
+    assert!(!fit.converged);
 }
 
 #[test]
 fn magic_pushes_a_plateau_axis_towards_infinity() {
-    let fit = Magic::default().minimize(&Plateau, array![0.0, 0.0]).unwrap();
-    assert!((fit.theta[0] - 1.0).abs() < 1e-3);
-    assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
+    for level in [0.0, 3.0] {
+        let fit = Magic::default().minimize(&Plateau { level }, array![0.0, 0.0]).unwrap();
+        assert!((fit.theta[0] - 1.0).abs() < 1e-3);
+        assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
+        assert!(fit.converged);
+    }
 }

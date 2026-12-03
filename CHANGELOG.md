@@ -26,22 +26,30 @@ is locked. Versions correspond to the published PyPI wheels.
   starting coefficients' working weights; for 1.3.4 at `elf`'s own
   `mustart`, the τ-quantile of y) for the bracket's first. The final fit
   warm-starts from the lowest-loss evaluation (2.0.0) or fits cold (1.3.4).
-  Max curve gap to qgam, qgam's defaults, both pilots:
+  Every search, tolerance and fit on the path (both pilots, the calibration
+  and the final fit) sees `y / sd(y)`, as qgam would if handed standardised
+  data, so the path is equivariant in y: fitting `c·y` shifts log σ by
+  `ln c` and scales the curve by `c` to ~1e-12, for both pilots and both
+  releases. qgam itself is not: mgcv's tolerances depend on the units of y,
+  and on a REML or GCV plateau qgam fitted on `y / sd(y)` and rescaled
+  differs from qgam on y by up to 0.15% of the curve. That is the gap to qgam
+  on y as given on these cases. Max curve gap, qgam's defaults, both pilots:
 
-  | Data | vs 2.0.0 (was) | vs 1.3.4 (was) |
-  |---|---|---|
-  | five real datasets, n ≈ 2000, qu 0.1 and 0.98 | ≤ 0.00026% (0.0017%) | ≤ 0.00012% (0.0016%) |
-  | 1-smooth `k = 30`, qu 0.1 | < 0.00005% | < 0.00005% |
-  | 1-smooth `k = 30`, qu 0.98 | ≤ 0.0026% (0.061%) | < 0.00005% (0.0035%) |
-  | 4-smooth `k = 5`, qu 0.95 | ≤ 0.0004% | ≤ 0.0004% (0.024%) |
-  | 2-smooth `k = 5`, qu 0.95 | 0.0001% | 0.0001% |
+  | Data | vs qgam on y/sd(y), both releases | vs 2.0.0 on y | vs 1.3.4 on y |
+  |---|---|---|---|
+  | five real datasets, n ≈ 2000, qu 0.1 and 0.98 | ≤ 0.00013% | ≤ 0.00041% | ≤ 0.018% |
+  | 1-smooth `k = 30`, qu 0.1 | < 0.00005% | ≤ 0.0019% | ≤ 0.0026% |
+  | 1-smooth `k = 30`, qu 0.98 | ≤ 0.0011% | ≤ 0.15% | ≤ 0.0045% |
+  | 4-smooth `k = 5`, qu 0.95 | ≤ 0.0004% | ≤ 0.045% | ≤ 0.050% |
+  | 2-smooth `k = 5`, qu 0.95 | ≤ 0.00015% | ≤ 0.0022% | ≤ 0.0024% |
 
-  log σ agrees to within 7e-5 everywhere (mostly ~1e-6) and `err` to
-  1e-5–8e-5 relative. gamrs takes 0.03–0.29 s per fit where qgam takes
-  0.3–3.7 s. mgcv's tolerances are not scale-free, so neither is this path:
-  rescaling y by 1000 moves log σ by `ln 1000` only to ~1e-3, as in qgam.
-  As in mgcv, a search that ends because no halving lowers the score
-  (mgcv's "step failed") reports `converged = false`.
+  Against qgam on standardised y, log σ agrees to within 3e-4 (mostly
+  ~1e-6) and `err` to ≤ 8e-5 relative. gamrs takes
+  0.03–0.29 s per fit where qgam takes 0.3–3.7 s. A search that ends
+  because no halving lowers the score (mgcv's "step failed") reports
+  `converged = true` when the point already passes mgcv's gradient test
+  (the step there is ~0) and `converged = false` otherwise; the search
+  itself stops where mgcv's does.
 - `gamrs::fit_quantile_qgam_with(design, x, y, tau, QgamOpts)` takes the
   qgam release and the pilot; `fit_quantile_qgam` keeps `qgam()`'s defaults.
 

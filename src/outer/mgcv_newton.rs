@@ -8,8 +8,9 @@
 //! iteration: qgam's calibration reads such fits.
 //!
 //! Ported as written, including its quirks: a failed halving search ends the
-//! iteration "converged", and when the Hessian is indefinite the steepest-descent
-//! point is taken over the Newton one by score alone, even if neither improved.
+//! iteration (reported converged only if the gradient test holds there), and
+//! when the Hessian is indefinite the steepest-descent point is taken over the
+//! Newton one by score alone, even if neither improved.
 //! `edge.correct` and the `lsp.max` reparametrisation are off in mgcv by default
 //! and are not ported.
 
@@ -31,11 +32,6 @@ pub struct MgcvNewton {
     pub max_s_step: f64,
     pub max_half: usize,
     pub max_iter: usize,
-    /// Added to the score before it sets mgcv's relative tolerances
-    /// ([`ScoreDerivatives::mgcv_score_scale`]): a score computed on rescaled
-    /// data differs from mgcv's by a constant, and the tolerances must see
-    /// mgcv's value.
-    pub score_offset: f64,
 }
 
 impl Default for MgcvNewton {
@@ -46,7 +42,6 @@ impl Default for MgcvNewton {
             max_s_step: 2.0,
             max_half: 30,
             max_iter: 200,
-            score_offset: 0.0,
         }
     }
 }
@@ -60,8 +55,8 @@ struct At {
 }
 
 impl MgcvNewton {
-    fn score_scale<S: ScoreDerivatives>(&self, score: &S, at: &At) -> f64 {
-        score.mgcv_score_scale(&at.lsp, at.score + self.score_offset)
+    fn score_scale<S: ScoreDerivatives>(score: &S, at: &At) -> f64 {
+        score.mgcv_score_scale(&at.lsp, at.score)
     }
 
     /// The value at a trial point; a failed fit is an infinite score, which
@@ -101,7 +96,7 @@ impl OuterSolver for MgcvNewton {
         let ct = self.conv_tol;
         let mut at = Self::full(score, theta0)?;
         let mut old_score = at.score;
-        let mut ss = self.score_scale(score, &at);
+        let mut ss = Self::score_scale(score, &at);
         let mut uconv: Vec<bool> = at.grad.iter().map(|g| g.abs() > ss * ct).collect();
         if !uconv.iter().any(|&u| u) {
             uconv.iter_mut().for_each(|u| *u = true);
@@ -210,7 +205,7 @@ impl OuterSolver for MgcvNewton {
 
             // mgcv's convergence test.
             let mut conv = !indef;
-            ss = self.score_scale(score, &at);
+            ss = Self::score_scale(score, &at);
             uconv = (0..at.grad.len())
                 .map(|j| at.grad[j].abs() > ss * ct * 0.1 || at.hess[[j, j]].abs() > ss * ct * 0.1)
                 .collect();
@@ -228,7 +223,9 @@ impl OuterSolver for MgcvNewton {
                 conv = true;
             }
             if conv {
-                converged = !step_failed;
+                // A failed halving at a point that meets the gradient test is
+                // a minimum whose Newton step is ~0: benign, though mgcv warns.
+                converged = !step_failed || at.grad.iter().all(|g| g.abs() <= ss * ct * 5.0);
                 break;
             }
         }

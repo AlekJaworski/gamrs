@@ -24,21 +24,16 @@ pub struct Magic {
     pub tol: f64,
     pub max_half: usize,
     pub max_iter: usize,
-    /// Multiplies the score (and its gradient) into the units `magic`'s
-    /// absolute tolerances see, `tol·(1 + score)`: for a score computed on
-    /// `y / s`, `s²`.
-    pub value_unit: f64,
 }
 
 impl Default for Magic {
     fn default() -> Self {
-        Self { tol: 1e-7, max_half: 15, max_iter: 400, value_unit: 1.0 }
+        Self { tol: 1e-7, max_half: 15, max_iter: 400 }
     }
 }
 
 impl OuterSolver for Magic {
     fn minimize<S: ScoreDerivatives>(&self, score: &S, theta0: Array1<f64>) -> Result<OuterFit> {
-        let u = self.value_unit;
         let mut sp = theta0;
         // Iteration 1 takes no step; it only computes the derivatives.
         let mut min_score = score.value(&sp)?;
@@ -47,7 +42,7 @@ impl OuterSolver for Magic {
         let mut use_sd = false;
         let mut d_score = 0.0;
         let mut converged = false;
-        let mut step_fail = false;
+        let mut failed = false;
         let mut iter = 0;
         while !converged {
             iter += 1;
@@ -82,12 +77,14 @@ impl OuterSolver for Magic {
             }
             if iter > 3 {
                 // `grad` is from the previous point, as in magic.c.
-                let gnorm = grad.dot(&grad).sqrt() * u;
-                converged = d_score * u <= self.tol * (1.0 + min_score * u)
-                    && gnorm <= self.tol.powf(1.0 / 3.0) * (1.0 + (min_score * u).abs());
+                let gnorm = grad.dot(&grad).sqrt();
+                let grad_small = gnorm <= self.tol.powf(1.0 / 3.0) * (1.0 + min_score.abs());
+                converged = d_score <= self.tol * (1.0 + min_score) && grad_small;
                 if tries == self.max_half {
                     converged = true;
-                    step_fail = true;
+                    // No halving lowered the score: benign at a point whose
+                    // gradient passes the test (the step there is ~0).
+                    failed = !grad_small;
                 }
             }
             let (_, g, hess) = score.value_grad_hess(&sp)?;
@@ -121,7 +118,7 @@ impl OuterSolver for Magic {
             }
         }
         let grad_norm = grad.iter().fold(0.0_f64, |a, g| a.max(g.abs()));
-        Ok(OuterFit { theta: sp, value: min_score, grad_norm, iterations: iter, converged: !step_fail })
+        Ok(OuterFit { theta: sp, value: min_score, grad_norm, iterations: iter, converged: !failed })
     }
 }
 

@@ -25,15 +25,15 @@ use crate::traits::{CoordsKind, ScoreDerivatives};
 
 use super::QgamVersion;
 
-/// The calibration loss over `θ = [log σ]`, with σ in the units of `y`.
-/// The fits are made on `y / y_scale`, where the loss is the same: it is a
-/// function of ratios of variances.
+/// The calibration loss over `θ = [log σ]`, everything in the units of
+/// `y_std = y / sd(y)`: the fits, the loss (a function of ratios of
+/// variances, the same in any units), and σ itself, so that Brent's
+/// tolerance `√ε·|log σ| + tol` does not move with the units of `y` either.
 pub(crate) struct CalFastLoss<'a> {
     pub prep: &'a PreparedDesign,
     pub y_std: Array1<f64>,
-    pub y_scale: f64,
     pub tau: f64,
-    /// The ELF loss smoothness `co`, in the units of `y`.
+    /// The ELF loss smoothness `co`.
     pub co: f64,
     /// The starting coefficients of a cold fit; its smoothing parameters are
     /// mgcv's `initial.spg` at that fit's σ.
@@ -49,8 +49,8 @@ impl CalFastLoss<'_> {
     pub fn loss(&self, log_sigma: f64) -> ElfLoss {
         ElfLoss {
             tau: self.tau,
-            sigma: log_sigma.exp() / self.y_scale,
-            lambda: self.co / self.y_scale,
+            sigma: log_sigma.exp(),
+            lambda: self.co,
         }
     }
 
@@ -96,13 +96,9 @@ impl CalFastLoss<'_> {
 
     /// The fit runs mgcv's own outer iteration: on a REML plateau the answer
     /// is where mgcv's convergence test stops, not an optimum. Its tolerances
-    /// are relative to mgcv's REML, which on `y / y_scale` is ours shifted by
-    /// `(n − Mp)·log y_scale` (the density by `n`, the determinants by `Mp`).
+    /// see the REML of `y_std`, as mgcv's would given standardised data.
     fn fit_from<S: LinearSolver>(&self, log_sigma: f64, start: ElfStart) -> Result<ElfReml<S>> {
-        let outer = MgcvNewton {
-            score_offset: (self.y_std.len() - self.prep.mp) as f64 * self.y_scale.ln(),
-            ..MgcvNewton::default()
-        };
+        let outer = MgcvNewton::default();
         elf_reml::<S, _>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start, &outer)
     }
 

@@ -73,6 +73,7 @@ fn check(name: &str) {
     assert!((cal.err / fx.err - 1.0).abs() < 1e-4, "err {} vs {}", cal.err, fx.err);
     assert!((cal.log_sigma - fx.log_sigma).abs() < 1e-3, "log σ {} vs {}", cal.log_sigma, fx.log_sigma);
     assert!(max_abs / scale < 1e-5, "curve off by {:.2e} of max|y|", max_abs / scale);
+    assert!(fit.converged, "{name}: final fit not converged");
 }
 
 macro_rules! fixture_tests {
@@ -92,25 +93,33 @@ fixture_tests! {
     qgam134_2d_skewed_lower_quantile_gcv => "qgam134_2d_skew_n500_q0.2_gcv",
 }
 
-/// The pilot is equivariant in y, so `err` is unchanged when y is rescaled.
-/// The ELF fits are not exactly: mgcv's `newton` sets its tolerances from
-/// the REML score, which moves by `(n − Mp)·ln c`, so on a flat criterion the
-/// rescaled fits stop at slightly different λ, as qgam's do. log σ then
-/// shifts by `ln c` only to ~1e-3 and the curve agrees to ~1e-5 of its range.
+/// Every fit and every tolerance on the path sees `y / sd(y)`, so rescaling
+/// `y` by `c` shifts log σ by exactly `ln c` and scales the curve by `c`, up
+/// to rounding, for both pilots and both releases, even where a search stops
+/// on a flat criterion.
 #[test]
-fn qgam_calibration_is_nearly_equivariant_in_y() {
+fn qgam_calibration_is_equivariant_in_y() {
     let fx = load("qgam_2d_skew_n500_q0.2");
     let (design, x, y) = problem(&fx);
-    let c = 1000.0;
-    let opts = QgamOpts::default();
-    let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).unwrap();
-    let (b, cb) = fit_quantile_qgam_with(&design, x.view(), (&y * c).view(), fx.tau, opts).unwrap();
-    assert!((cb.err - ca.err).abs() < 1e-9 * ca.err, "err {} vs {}", cb.err, ca.err);
-    let shift = cb.log_sigma - ca.log_sigma - c.ln();
-    assert!(shift.abs() < 1e-2, "log σ {} vs {}", cb.log_sigma, ca.log_sigma);
-    let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
-    let off = pa.iter().zip(&pb).map(|(u, v)| (v / c - u).abs()).fold(0.0, f64::max);
-    assert!(off < 1e-4 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
+    for version in ["2.0.0", "1.3.4"] {
+        for pilot in ["GCV.Cp", "REML"] {
+            let opts = QgamOpts { version: version.parse().unwrap(), pilot: pilot.parse().unwrap(), ..QgamOpts::default() };
+            let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).unwrap();
+            let pa = a.predict(x.view()).unwrap();
+            let range = pa.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            for c in [1e3, 1e-3] {
+                let (b, cb) = fit_quantile_qgam_with(&design, x.view(), (&y * c).view(), fx.tau, opts).unwrap();
+                let pb = b.predict(x.view()).unwrap();
+                let off = pa.iter().zip(&pb).map(|(u, v)| (v / c - u).abs()).fold(0.0, f64::max) / range;
+                let shift = cb.log_sigma - ca.log_sigma - c.ln();
+                let case = format!("{version} {pilot}, y·{c:e}");
+                eprintln!("{case}: log σ shift − ln c {shift:.1e}, curve off {off:.1e} of max|curve|");
+                assert!((cb.err / ca.err - 1.0).abs() < 1e-9, "{case}: err {} vs {}", cb.err, ca.err);
+                assert!(shift.abs() < 1e-9, "{case}: log σ {} vs {}", cb.log_sigma, ca.log_sigma);
+                assert!(off < 1e-9, "{case}: curve off by {off:.2e} of max|curve|");
+            }
+        }
+    }
 }
 
 /// The GCV score's gradient and Hessian against central differences of its

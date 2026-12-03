@@ -135,9 +135,11 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
     let d = parametric_df(&prep) - intercept + pilot.edf_per_term.sum();
     let mut err = err::err_param(r.view(), d, tau)?;
 
+    // The calibration runs on y / y_scale, where log σ is lower by ln y_scale.
+    let y_scale = crate::fit::quantile::response_scale(y);
+    let ln_scale = y_scale.ln();
     // The pilot moved to the τ-quantile: of a Gaussian (2.0.0) or of the
     // pilot's residuals (1.3.4, R's default `quantile`).
-    let y_scale = crate::fit::quantile::response_scale(y);
     let mut beta0 = &pilot.beta / y_scale;
     beta0[0] += match version {
         QgamVersion::V2_0_0 => var_hat.sqrt() * qnorm(tau),
@@ -150,25 +152,27 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
         let score = CalFastLoss {
             prep: &prep,
             y_std: y.mapv(|v| v / y_scale),
-            y_scale,
             tau,
-            co,
+            co: co / y_scale,
             beta0: beta0.clone(),
             version,
             evaluations: RefCell::new(Vec::new()),
             range_start: Cell::new(0),
         };
         let chosen = match fixed {
-            Some(ls) => Ok(ls),
+            Some(ls) => Ok(ls - ln_scale),
             None => BracketedBrent::default()
-                .minimize(&score, Array1::from_elem(1, log_sigma0))
+                .minimize(&score, Array1::from_elem(1, log_sigma0 - ln_scale))
                 .map(|o| o.theta[0]),
         };
         let found = chosen.and_then(|ls| Ok((ls, score.final_fit::<CholeskySolver>(ls)?)));
         match found {
-            Ok((log_sigma, reml)) => {
-                let sigma = score.loss(log_sigma).sigma;
-                let evaluations = score.evaluations.into_inner().into_iter().map(|e| (e.0, e.1)).collect();
+            Ok((log_sigma_std, reml)) => {
+                let sigma = score.loss(log_sigma_std).sigma;
+                let evaluations =
+                    score.evaluations.into_inner().into_iter().map(|e| (e.0 + ln_scale, e.1)).collect();
+                // A fixed log σ is returned as given, not round-tripped.
+                let log_sigma = fixed.unwrap_or(log_sigma_std + ln_scale);
                 let calibration = QgamCalibration { log_sigma, err, co, evaluations };
                 return Ok((elf_fitted_gam(prep, n, reml, sigma, y_scale), calibration));
             }
