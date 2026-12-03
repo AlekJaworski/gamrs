@@ -1049,12 +1049,12 @@ def test_freml_falls_back_to_reml_where_bam_does_not_apply():
     rng = np.random.default_rng(0)
     x = np.linspace(0.0, 1.0, 300)
     y = np.exp(np.sin(2 * np.pi * x) + rng.normal(scale=0.2, size=x.size))
-    reml = gamrs.Gam(family="tweedie", method="REML", k_default=6).fit(x, y)
+    reml = gamrs.Gam(family="inverse_gaussian", method="REML", k_default=6).fit(x, y)
     with pytest.warns(UserWarning, match="runs mgcv's bam"):
-        fell = gamrs.Gam(family="tweedie", method="fREML", k_default=6).fit(x, y)
+        fell = gamrs.Gam(family="inverse_gaussian", method="fREML", k_default=6).fit(x, y)
     assert np.array_equal(fell.predict(x), reml.predict(x))
     with pytest.raises(ValueError, match="bam does not support"):
-        gamrs.Gam(family="tweedie", method="bam", k_default=6).fit(x, y)
+        gamrs.Gam(family="inverse_gaussian", method="bam", k_default=6).fit(x, y)
 
 
 def test_non_convergence_warns_instead_of_being_silent():

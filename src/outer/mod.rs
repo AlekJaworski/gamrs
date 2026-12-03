@@ -14,6 +14,7 @@ use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 
 pub mod brent;
+pub mod estimate_theta;
 pub mod fast_reml;
 pub mod magic;
 pub mod mgcv_newton;

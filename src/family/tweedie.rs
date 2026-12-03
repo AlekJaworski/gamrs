@@ -56,15 +56,7 @@ impl Loss for Tweedie {
     }
 
     fn deviance_per_obs(&self, y: f64, mu: f64) -> f64 {
-        let p = self.p;
-        let mu = mu.max(1e-300);
-        let twop = 2.0 - p;
-        let onep = 1.0 - p;
-        if y > 0.0 {
-            2.0 * (y.powf(twop) / (onep * twop) - y * mu.powf(onep) / onep + mu.powf(twop) / twop)
-        } else {
-            2.0 * mu.powf(twop) / twop
-        }
+        tweedie_deviance(y, mu, self.p)
     }
 
     /// Tweedie saturated log-lik at μ=y:
@@ -261,59 +253,23 @@ impl Loss for Tweedie {
         _scale: f64,
         prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Vec<f64> {
-        let (p, phi) = (self.p, self.phi.max(1e-12));
-        let ys: Vec<f64> = y.to_vec();
-        let ser = crate::special::tweedie_series_d2(&ys, phi, p);
-        let (s, q) = (p - 1.0, 2.0 - p);
-        let u = [
-            1.0 / s + 1.0 / q,
-            -1.0 / (s * s) + 1.0 / (q * q),
-            2.0 / (s * s * s) + 2.0 / (q * q * q),
-        ];
-        let (dp1, dp2) = tweedie_dp_dtheta12(p);
-        let (mut tt, mut tp, mut pp) = (0.0, 0.0, 0.0);
-        for (i, &yi) in ys.iter().enumerate() {
-            if yi <= 0.0 {
-                continue;
-            }
-            let w = prior_w.map_or(1.0, |w| w[i]);
-            let (l, yq) = (yi.ln(), yi.powf(q));
-            // l_base = T/φ with T = −y^q·u(p).
-            let t0 = -yq * u[0];
-            let t1 = yq * (l * u[0] - u[1]);
-            let t2 = -yq * (l * l * u[0] - 2.0 * l * u[1] + u[2]);
-            tt += w * (t0 / phi + ser.d2_rho2[i]);
-            tp += w * (-t1 / phi + ser.d2_rho_p[i]) * dp1;
-            pp += w * ((t2 / phi + ser.d2_p2[i]) * dp1 * dp1 + (t1 / phi + ser.d_p[i]) * dp2);
-        }
+        let ls = tweedie_ls_derivs(y, prior_w, self.phi, self.p);
         if self.profile_p {
-            vec![tt, tp, pp]
+            let (dp1, dp2) = tweedie_dp_dtheta12(self.p);
+            vec![
+                ls.d_rho2,
+                ls.d_rho_p * dp1,
+                ls.d_p2 * dp1 * dp1 + ls.d_p * dp2,
+            ]
         } else {
-            vec![tt]
+            vec![ls.d_rho2]
         }
     }
 
-    // NOTE on `score_rank_adjustment`: Tweedie INTENTIONALLY keeps the
-    // default `0` rank convention, NOT the `-1` ocat uses. Tweedie multi-
-    // smooth parity diagnostic 2026-05-28 confirmed:
-    //
-    //   * With rank_adj=0 (default): gamrs and v0.x converge to the SAME
-    //     `(λ, p)` and predictions agree to `μ-RMSE = 0.0023%` (essentially
-    //     identical). Per-component `log_det_lambda_s` reads `~17` units
-    //     higher in gamrs but `log_det_h` reads `~9` units lower (v0.x's
-    //     larger score-side ridge inflates log|H|), and the two
-    //     differences cancel through the outer Newton's stationarity.
-    //   * With rank_adj=-1: the components-level `log_det_lambda_s`
-    //     matches v0.x byte-for-byte BUT gamrs's outer Newton now finds
-    //     a different `λ_2` (371 vs v0.x's 6.49e6) because the matching
-    //     formula no longer compensates the unridged-vs-ridged `log|H|`
-    //     gap. End-to-end μ-RMSE regresses from 0.0023% → 1.45%.
-    //
-    // Ergo: rank_adj=0 is the right setting for Tweedie while gamrs's
-    // PIRLS factor is unridged (v0.x ridged its score-side factor by
-    // `1e-5 · max_diag`). If gamrs ever adopts a score-side ridge, revisit
-    // this with the diagnostic harness at
-    // `scripts/diagnostics/tweedie_parity_layered.py`.
+    // `score_rank_adjustment` stays at the default 0, not ocat's −1: with −1
+    // the multi-smooth fit moved to a different λ₂ (μ-RMSE 0.0023% → 1.45%)
+    // while gamrs's PIRLS factor is unridged. Revisit with
+    // `scripts/diagnostics/tweedie_parity_layered.py` if a score-side ridge lands.
 
     /// `log φ` keeps the default ±10. The p axis needs more: near either end
     /// of mgcv's map the score is `∝ e^θ`, so the decrease still on offer
@@ -570,8 +526,74 @@ pub(crate) fn tweedie_theta_from_p(p: f64) -> f64 {
     (s / (1.0 - s)).ln()
 }
 
+/// Tweedie unit deviance `D(y, μ; p)` for `1 < p < 2`.
+pub(crate) fn tweedie_deviance(y: f64, mu: f64, p: f64) -> f64 {
+    let mu = mu.max(1e-300);
+    let twop = 2.0 - p;
+    let onep = 1.0 - p;
+    if y > 0.0 {
+        2.0 * (y.powf(twop) / (onep * twop) - y * mu.powf(onep) / onep + mu.powf(twop) / twop)
+    } else {
+        2.0 * mu.powf(twop) / twop
+    }
+}
+
+/// `Σ wᵢ·lsᵢ` with `ls = y^(2−p)/((1−p)(2−p)φ) − log y + log W` (mgcv
+/// `ldTweedie(y, y, …)`), and its derivatives in `ρ = log φ` and `p`.
+pub(crate) struct TweedieLs {
+    pub ls: f64,
+    pub d_rho: f64,
+    pub d_p: f64,
+    pub d_rho2: f64,
+    pub d_rho_p: f64,
+    pub d_p2: f64,
+}
+
+pub(crate) fn tweedie_ls_derivs(
+    y: ndarray::ArrayView1<f64>,
+    prior_w: Option<ndarray::ArrayView1<f64>>,
+    phi: f64,
+    p: f64,
+) -> TweedieLs {
+    let phi = phi.max(1e-12);
+    let ys: Vec<f64> = y.to_vec();
+    let ser = crate::special::tweedie_series_d2(&ys, phi, p);
+    let (s, q) = (p - 1.0, 2.0 - p);
+    let u = [
+        1.0 / s + 1.0 / q,
+        -1.0 / (s * s) + 1.0 / (q * q),
+        2.0 / (s * s * s) + 2.0 / (q * q * q),
+    ];
+    let mut out = TweedieLs {
+        ls: 0.0,
+        d_rho: 0.0,
+        d_p: 0.0,
+        d_rho2: 0.0,
+        d_rho_p: 0.0,
+        d_p2: 0.0,
+    };
+    for (i, &yi) in ys.iter().enumerate() {
+        if yi <= 0.0 {
+            continue;
+        }
+        let w = prior_w.map_or(1.0, |w| w[i]);
+        let (l, yq) = (yi.ln(), yi.powf(q));
+        // l_base = T/φ with T = −y^q·u(p); ∂ˡ_p T = t_l.
+        let t0 = -yq * u[0];
+        let t1 = yq * (l * u[0] - u[1]);
+        let t2 = -yq * (l * l * u[0] - 2.0 * l * u[1] + u[2]);
+        out.ls += w * (t0 / phi - l + ser.log_w[i]);
+        out.d_rho += w * (-t0 / phi + ser.d_rho[i]);
+        out.d_p += w * (t1 / phi + ser.d_p[i]);
+        out.d_rho2 += w * (t0 / phi + ser.d2_rho2[i]);
+        out.d_rho_p += w * (-t1 / phi + ser.d2_rho_p[i]);
+        out.d_p2 += w * (t2 / phi + ser.d2_p2[i]);
+    }
+    out
+}
+
 /// `(dp/dθ, d²p/dθ²)` at power `p`.
-fn tweedie_dp_dtheta12(p: f64) -> (f64, f64) {
+pub(crate) fn tweedie_dp_dtheta12(p: f64) -> (f64, f64) {
     let d1 = tweedie_dp_dtheta(p);
     (
         d1,
@@ -583,7 +605,7 @@ fn tweedie_dp_dtheta12(p: f64) -> (f64, f64) {
 /// `D/2 = T(y; p) − y·H(1−p) + H(2−p)` with `H(c) = μ^c/c`: then
 /// `∂ᵏ_μ H = P_k(c)·μ^(c−k)`, `P_0 = 1/c`, `P_k = Π_{i<k}(c − i)`, and
 /// `∂_p = −∂_c` on both `H` terms.
-fn tweedie_deviance_derivs(y: f64, mu: f64, p: f64) -> [[f64; 3]; 5] {
+pub(crate) fn tweedie_deviance_derivs(y: f64, mu: f64, p: f64) -> [[f64; 3]; 5] {
     let lm = mu.max(1e-300).ln();
     // (P, P', P'') at c for k = 0..=4.
     let polys = |c: f64| -> [[f64; 3]; 5] {

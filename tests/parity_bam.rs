@@ -11,7 +11,10 @@ use serde::Deserialize;
 
 use gamrs::design::{Additive, TermSpec};
 use gamrs::family::bam::BamFamily;
-use gamrs::family::{gamma_log, gaussian_identity, negbin_log, tdist_identity, Family};
+use gamrs::family::{
+    gamma_log, gaussian_identity, negbin_log, tdist_identity, tweedie_log, tweedie_log_fixed_p,
+    Family,
+};
 use gamrs::traits::{Link, Loss, VarianceFn};
 use gamrs::{fit_bam, FittedGam};
 
@@ -46,12 +49,13 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs()
 }
 
-/// mgcv's reported θ (nb θ; scat ν, σ) from gamrs's `shape_params`.
+/// mgcv's reported θ (nb θ; scat ν, σ; tw p) from gamrs's `shape_params`.
 fn theta(family: &str, fit: &FittedGam) -> Vec<f64> {
     let sp = &fit.shape_params;
     match family {
         "negbin" => vec![sp[0].exp()],
         "scat" => vec![sp[1].exp() + 3.0, (sp[0] / 2.0).exp()],
+        "tweedie" => vec![1.01 + 0.98 / (1.0 + (-sp[1]).exp())],
         _ => vec![],
     }
 }
@@ -163,6 +167,12 @@ const PIRLS: Tol = Tol {
     sp: 1e-5,
     reml: 1e-9,
 };
+/// tw's φ is fREML's at the λ the flat x2 ridge stops at: 3.8e-8 from bam's.
+const TWEEDIE: Tol = Tol {
+    fitted: 1e-6,
+    sp: 1e-5,
+    reml: 4e-7,
+};
 /// A covariate spanning 1e3–2.5e8: X'WX squares the basis's ~1e10 condition
 /// number, so gamrs sits 8e-6 (fitted) and 1e-8 (REML) from bam's QR.
 // REML and scale move by ~4e-7 between CI CPUs: OpenBLAS picks its kernels by CPU.
@@ -219,6 +229,48 @@ fn bam_gamma_estimated_scale() {
         gamma_log(),
         "gamma",
         PIRLS,
+    );
+}
+
+/// `tw()` and `Tweedie(p = 1.3)` (`scripts/r/gen_bam_tw_fixtures.R`), where p
+/// comes from `estimate.theta` between working fits.
+#[test]
+fn bam_tw_one_smooth() {
+    check(
+        "1d_tw_log_bam_freml_n3000_k10_cr",
+        tweedie_log(1.5, 1.0),
+        "tweedie",
+        TWEEDIE,
+    );
+}
+
+#[test]
+fn bam_tw_three_smooths() {
+    check(
+        "3d_tw_log_bam_freml_n4000_k10_cr",
+        tweedie_log(1.5, 1.0),
+        "tweedie",
+        TWEEDIE,
+    );
+}
+
+#[test]
+fn bam_tw_prior_weights() {
+    check(
+        "2d_tw_log_weighted_bam_freml_n3000_k10_cr",
+        tweedie_log(1.5, 1.0),
+        "tweedie",
+        TWEEDIE,
+    );
+}
+
+#[test]
+fn bam_tweedie_fixed_p() {
+    check(
+        "3d_tweedie_p1.3_log_bam_freml_n4000_k10_cr",
+        tweedie_log_fixed_p(1.3, 1.0),
+        "tweedie_fixed_p",
+        TWEEDIE,
     );
 }
 

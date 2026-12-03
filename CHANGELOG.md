@@ -65,6 +65,32 @@ is locked. Versions correspond to the published PyPI wheels.
 - **A fixed log σ** (Rust: `QgamOpts { log_sigma: Some(..), .. }`; the
   `fit_quantile_qgam` binding's `log_sigma`) is qgam's `lsig`: the
   calibration is skipped and the ELF fit made there.
+- **Tweedie under `method="fREML"` runs mgcv's `bam`** instead of warning
+  and fitting by REML: `tw()` (`tweedie_p=None`) and `Tweedie(p)`
+  (`tweedie_p=p`). bam does not estimate p by REML. Between working fits its
+  `estimate.theta` maximises the Tweedie likelihood in p at the current
+  mean: for the first three updates jointly with φ (which only starts fREML's
+  scale), and after that at fREML's own φ. That fREML φ is Pearson-like, so p
+  lands somewhere else than with gam's joint REML over (λ, φ, p). On a
+  production-style model bam's p was 1.29692 and gamrs's REML p 1.33835.
+  Against `bam(family = tw(), method = "fREML")` (mgcv 1.9.4,
+  `scripts/r/gen_bam_tw_fixtures.R`):
+
+  | Data | p, bam | \|Δp\| to bam | max curve gap | p, gam REML |
+  |---|---|---|---|---|
+  | 1 smooth, n = 3000 | 1.29764 | 9e-11 | 1e-10% | 1.30048 |
+  | 3 smooths, n = 4000 | 1.29693 | 1.3e-10 | 6e-7% | 1.29975 |
+  | 2 smooths, prior weights, n = 3000 | 1.34823 | 1.3e-10 | 6e-10% | 1.30553 |
+  | `Tweedie(p = 1.3)`, 3 smooths, n = 4000 | (fixed) | — | 4e-12% | (fixed) |
+
+  The IRLS and fREML iteration counts match bam's on every fixture, and so
+  do φ, λ and the REML score: φ to within 3.8e-8 relative, λ to within 7e-8.
+  The 3.8e-8 comes from the x2 term's λ on its flat ridge.
+  `estimate.theta` is now an `OuterSolver` (`outer::estimate_theta`) over a
+  `ScoreDerivatives` (`score::estimate_theta`). Its gradient and Hessian are
+  checked against finite differences, and the solve against mgcv's
+  `estimate.theta` (to 1e-8, with φ estimated and with φ fixed). The bam path
+  covers non-discrete bam only; `discrete = TRUE` takes a different iteration.
 
 ### Fixed
 
