@@ -12,14 +12,17 @@
 use std::cell::RefCell;
 
 use ndarray::{Array1, Array2, Axis};
-use ndarray_linalg::{Eigh, UPLO};
+use ndarray_linalg::{Eigh, InverseC, UPLO};
 
 use crate::design::{combined_s, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::ElfLoss;
 use crate::fit::quantile::{elf_reml, ElfReml, ElfStart};
+use crate::fit::{LambdaInit, MgcvInit};
 use crate::inner::LinearSolver;
 use crate::traits::{CoordsKind, ScoreDerivatives};
+
+use super::QgamVersion;
 
 /// The calibration loss over `θ = [log σ]`, with σ in the units of `y`.
 /// The fits are made on `y / y_scale`, where the loss is the same: it is a
@@ -31,8 +34,10 @@ pub(crate) struct CalFastLoss<'a> {
     pub tau: f64,
     /// The ELF loss smoothness `co`, in the units of `y`.
     pub co: f64,
-    /// Where the first fit starts.
-    pub start: ElfStart,
+    /// The starting coefficients of a cold fit; its smoothing parameters are
+    /// mgcv's `initial.spg` at that fit's σ.
+    pub beta0: Array1<f64>,
+    pub version: QgamVersion,
     /// Every evaluation so far: `log σ`, its loss, and where its fit ended.
     pub evaluations: RefCell<Vec<(f64, f64, ElfStart)>>,
 }
@@ -58,8 +63,33 @@ impl CalFastLoss<'_> {
             })
     }
 
-    /// The ELF REML fit at `log_sigma`: the lower-REML of the fits from the
-    /// first start and from the end of the nearest evaluation.
+    /// A cold start at `log_sigma`, as `gam()` without `in.out` makes it:
+    /// `beta0`, and mgcv's `initial.spg` smoothing parameters, `initial.sp`
+    /// on `√w·X` with `w` the ELF working weight `s(1−s)/(λσ)` at `X·beta0`.
+    pub fn cold_start(&self, log_sigma: f64) -> ElfStart {
+        let loss = self.loss(log_sigma);
+        let mu = self.prep.x_design.dot(&self.beta0);
+        let w = Array1::from_shape_fn(mu.len(), |i| {
+            let s = 1.0 / (1.0 + (-(self.y_std[i] - mu[i]) / loss.lambda).exp());
+            s * (1.0 - s) / (loss.lambda * loss.sigma)
+        });
+        let rho = MgcvInit { weights: Some(w) }.init(
+            self.y_std.view(),
+            &self.prep.x_design,
+            &self.prep.s_list,
+        );
+        ElfStart {
+            rho,
+            beta: self.beta0.clone(),
+        }
+    }
+
+    fn fit_from<S: LinearSolver>(&self, log_sigma: f64, start: ElfStart) -> Result<ElfReml<S>> {
+        elf_reml::<S>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start)
+    }
+
+    /// The ELF REML fit at `log_sigma`: the lower-REML of the fits from a
+    /// cold start and from the end of the nearest evaluation.
     ///
     /// qgam starts each fit from the nearest evaluation only, and the outer
     /// optimum it lands on depends on that start. Near a REML plateau
@@ -68,22 +98,24 @@ impl CalFastLoss<'_> {
     /// the loss, which reads A⁻¹, differs by a few percent between the two.
     /// Keeping the better REML makes the loss a function of σ alone.
     pub fn fit<S: LinearSolver>(&self, log_sigma: f64) -> Result<ElfReml<S>> {
-        let at = |start: ElfStart| {
-            elf_reml::<S>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start)
-        };
-        let first = ElfStart {
-            rho: self.start.rho.clone(),
-            beta: self.start.beta.clone(),
-        };
-        let cold = at(first);
+        let cold = self.fit_from(log_sigma, self.cold_start(log_sigma));
         let Some(warm_start) = self.nearest_end(log_sigma) else {
             return cold;
         };
-        match (cold, at(warm_start)) {
+        match (cold, self.fit_from(log_sigma, warm_start)) {
             (Ok(c), Ok(w)) => Ok(if w.outer.value < c.outer.value { w } else { c }),
             (Ok(c), Err(_)) => Ok(c),
             (Err(_), Ok(w)) => Ok(w),
             (Err(e), Err(_)) => Err(e),
+        }
+    }
+
+    /// The fit `qgam()` returns at the chosen `log_sigma`: 2.0.0 refits from
+    /// the best evaluation; 1.3.4 fits cold.
+    pub fn final_fit<S: LinearSolver>(&self, log_sigma: f64) -> Result<ElfReml<S>> {
+        match self.version {
+            QgamVersion::V2_0_0 => self.fit(log_sigma),
+            QgamVersion::V1_3_4 => self.fit_from(log_sigma, self.cold_start(log_sigma)),
         }
     }
 }
@@ -101,7 +133,7 @@ impl ScoreDerivatives for CalFastLoss<'_> {
         let log_sigma = theta[0];
         let reml = self.fit::<crate::inner::CholeskySolver>(log_sigma)?;
         let loss = self.loss(log_sigma);
-        let value = sandwich_loss(self.prep, self.y_std.view(), &loss, &reml)?;
+        let value = sandwich_loss(self.prep, self.y_std.view(), &loss, &reml, self.version)?;
         let end = ElfStart {
             rho: reml.outer.theta.clone(),
             beta: reml.fit.beta.clone(),
@@ -132,6 +164,7 @@ fn sandwich_loss<S: LinearSolver>(
     y: ndarray::ArrayView1<f64>,
     loss: &ElfLoss,
     reml: &ElfReml<S>,
+    version: QgamVersion,
 ) -> Result<f64> {
     let x: &Array2<f64> = &prep.x_design;
     let (n, p) = x.dim();
@@ -168,9 +201,25 @@ fn sandwich_loss<S: LinearSolver>(
     // Observed information and penalty, then the sandwich precision.
     let ofi = prep.x_design.split().xtwx(fit.working_weights.view());
     let penalty = combined_s(&prep.s_list, &reml.outer.theta, p);
-    let i_v = invert_psdef(&v_score, rank)?;
-    let i_s = ofi.dot(&i_v).dot(&ofi) + penalty;
-    let var_sand = row_quadratic(x, &invert_psdef(&i_s, rank)?);
+    let var_sand = match version {
+        QgamVersion::V2_0_0 => {
+            let i_v = invert_psdef(&v_score, rank)?;
+            let i_s = ofi.dot(&i_v).dot(&ofi) + penalty;
+            row_quadratic(x, &invert_psdef(&i_s, rank)?)
+        }
+        // 1.3.4: eigen pseudo-inverse of V at a machine-epsilon cut, without
+        // scaling or rank cap, then iS inverted through its Cholesky factor.
+        QgamVersion::V1_3_4 => {
+            let i_v = pinv_eps(&v_score)?;
+            let i_s = ofi.dot(&i_v).dot(&ofi) + penalty;
+            let vs = i_s.invc().map_err(|e| {
+                GamrsError::InvalidParameter(format!(
+                    "qgam 1.3.4 calibration: sandwich precision not positive definite ({e})"
+                ))
+            })?;
+            row_quadratic(x, &vs)
+        }
+    };
 
     let (mut total, mut count) = (0.0, 0usize);
     for (&vp, &vs) in var_post.iter().zip(var_sand.iter()) {
@@ -204,6 +253,22 @@ fn invert_psdef(s: &Array2<f64>, rank: usize) -> Result<Array2<f64>> {
         }
     }
     Ok(q.t().dot(&q))
+}
+
+/// qgam 1.3.4's pseudo-inverse of the score covariance: eigenvectors with
+/// eigenvalue above `ε·max`, no scaling.
+fn pinv_eps(v: &Array2<f64>) -> Result<Array2<f64>> {
+    let (vals, vecs) = v
+        .eigh(UPLO::Lower)
+        .map_err(|e| GamrsError::Linalg(format!("calibration eigen-decomposition: {e}")))?;
+    let top = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let p = v.nrows();
+    let mut out = Array2::<f64>::zeros((p, p));
+    for j in (0..p).filter(|&j| vals[j] > top * f64::EPSILON) {
+        let u = vecs.column(j);
+        out += &(outer(&u.to_owned(), &u.to_owned()) / vals[j]);
+    }
+    Ok(out)
 }
 
 /// `diag(X M X')`.

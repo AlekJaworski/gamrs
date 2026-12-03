@@ -967,6 +967,9 @@ class Gam:
             and isinstance(term_objs[0], (CrTerm, ReTerm, CrStableTerm))
             and getattr(term_objs[0], "pc", None) is None
             and getattr(term_objs[0], "by", None) is None
+            # The single-smooth designs read column 0; any other column goes
+            # through the additive door, which takes the term's column.
+            and int(term_objs[0].col) == 0
         ):
             t = term_objs[0]
             if isinstance(t, CrTerm):

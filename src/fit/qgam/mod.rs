@@ -2,7 +2,7 @@
 //! its learning rate σ chosen by `tuneLearnFast`'s `calFast` calibration
 //! (Fasiolo et al. 2021), following qgam 2.0.0.
 //!
-//! 1. A Gaussian pilot (REML) gives the residual variance σ̂² and the
+//! 1. A Gaussian pilot ([`pilot`]; GCV, as `mgcv::gam`'s default) gives the residual variance σ̂² and the
 //!    degrees of freedom that set the loss smoothness `err` ([`err`]).
 //! 2. `co = err·√(2πσ̂²)/(2 log 2)`; log σ starts at the variance-matched
 //!    median-Laplace value `log √(σ̂²/8)`.
@@ -10,12 +10,20 @@
 //!    ([`calibration`]); if a fit fails, `err` doubles up to 0.2, as qgam.
 //! 4. The final fit is the ELF REML fit at the chosen σ.
 //!
-//! Deliberate differences from qgam: the pilot is REML where qgam uses
-//! mgcv's default (GCV.Cp) unless `method = "REML"` is passed; the SHASH
-//! fit inside `err` is solved to convergence (see [`err`]).
+//! [`QgamPilot::Reml`] is qgam's `argGam = list(method = "REML")`. Deliberate
+//! difference from qgam: the SHASH fit inside `err` is solved to convergence
+//! (see [`err`]).
+//!
+//! [`QgamVersion::V1_3_4`] follows qgam 1.3.4 instead, where it differs: the
+//! starting coefficients (the pilot's intercept moved by the empirical
+//! τ-quantile of its residuals), `err`'s degrees of freedom (no intercept),
+//! the sandwich loss's inverses, and a cold final fit.
 
 mod calibration;
 pub(crate) mod err;
+pub mod pilot;
+
+pub use pilot::QgamPilot;
 
 use std::cell::RefCell;
 
@@ -23,9 +31,7 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::design::{DesignStrategy, PreparedDesign, Predictor};
 use crate::error::{GamrsError, Result};
-use crate::family::{gaussian_identity, Gaussian};
-use crate::fit::canonical::FamilyFit;
-use crate::fit::quantile::{check_tau, elf_fitted_gam, ElfStart};
+use crate::fit::quantile::{check_tau, elf_fitted_gam};
 use crate::fit::FittedGam;
 use crate::inner::CholeskySolver;
 use crate::outer::BracketedBrent;
@@ -47,36 +53,86 @@ pub struct QgamCalibration {
     pub evaluations: Vec<(f64, f64)>,
 }
 
+/// Which qgam release to follow where their calibrations differ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QgamVersion {
+    /// qgam 2.0.0 (the default).
+    #[default]
+    V2_0_0,
+    /// qgam 1.3.4.
+    V1_3_4,
+}
+
+impl std::str::FromStr for QgamVersion {
+    type Err = GamrsError;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "2.0.0" => Ok(Self::V2_0_0),
+            "1.3.4" => Ok(Self::V1_3_4),
+            other => Err(GamrsError::InvalidParameter(format!(
+                "qgam version must be \"2.0.0\" or \"1.3.4\"; got {other:?}"
+            ))),
+        }
+    }
+}
+
+/// The choices `qgam()` takes that change the calibration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QgamOpts {
+    pub version: QgamVersion,
+    pub pilot: QgamPilot,
+}
+
 /// qgam's largest `err`: past it qgam gives up.
 const ERR_MAX: f64 = 0.2;
 
-/// Fit the `tau` quantile with σ calibrated as qgam's `tuneLearnFast` does.
+/// Fit the `tau` quantile with σ calibrated as qgam 2.0.0's `tuneLearnFast`
+/// does, with `qgam()`'s defaults.
 pub fn fit_quantile_qgam<D: DesignStrategy>(
     design: &D,
     x: ArrayView2<f64>,
     y: ArrayView1<f64>,
     tau: f64,
 ) -> Result<(FittedGam, QgamCalibration)> {
+    fit_quantile_qgam_with(design, x, y, tau, QgamOpts::default())
+}
+
+/// [`fit_quantile_qgam`] with the given qgam release and pilot.
+pub fn fit_quantile_qgam_with<D: DesignStrategy>(
+    design: &D,
+    x: ArrayView2<f64>,
+    y: ArrayView1<f64>,
+    tau: f64,
+    opts: QgamOpts,
+) -> Result<(FittedGam, QgamCalibration)> {
+    let QgamOpts { version, pilot } = opts;
     check_tau(tau)?;
-    let pilot = <Gaussian as FamilyFit<_, _>>::fit_from_prep(
-        gaussian_identity(),
-        design.prepare(x)?,
-        x,
-        y,
-        None,
-    )?;
     let prep = design.prepare(x)?;
+    // The ELF fits below do not impose shape constraints.
+    if prep.constraints.is_some() {
+        return Err(crate::fit::canonical::shape_constraints_unsupported("ElfLoss"));
+    }
+    let pilot = pilot::fit_pilot(pilot, design, &prep, x, y)?;
     let n = y.len();
     let var_hat = pilot.scale;
     let mu_pilot = prep.x_design.dot(&pilot.beta);
     let r: Array1<f64> = (&y - &mu_pilot) / var_hat.sqrt();
-    let d = parametric_df(&prep) + pilot.edf_per_term.sum();
+    // 2.0.0 counts the intercept among the parametric degrees of freedom.
+    let intercept = match version {
+        QgamVersion::V2_0_0 => 0.0,
+        QgamVersion::V1_3_4 => 1.0,
+    };
+    let d = parametric_df(&prep) - intercept + pilot.edf_per_term.sum();
     let mut err = err::err_param(r.view(), d, tau)?;
 
-    // qgam 2.0.0's start: the pilot moved to the Gaussian τ-quantile.
+    // The pilot moved to the τ-quantile: of a Gaussian (2.0.0) or of the
+    // pilot's residuals (1.3.4, R's default `quantile`).
     let y_scale = crate::fit::quantile::response_scale(y);
     let mut beta0 = &pilot.beta / y_scale;
-    beta0[0] += var_hat.sqrt() * qnorm(tau) / y_scale;
+    beta0[0] += match version {
+        QgamVersion::V2_0_0 => var_hat.sqrt() * qnorm(tau),
+        QgamVersion::V1_3_4 => quantile_type7(&y - &mu_pilot, tau),
+    } / y_scale;
     let log_sigma0 = (var_hat / 8.0).sqrt().ln();
 
     loop {
@@ -87,15 +143,13 @@ pub fn fit_quantile_qgam<D: DesignStrategy>(
             y_scale,
             tau,
             co,
-            start: ElfStart {
-                rho: Array1::zeros(prep.s_list.len()),
-                beta: beta0.clone(),
-            },
+            beta0: beta0.clone(),
+            version,
             evaluations: RefCell::new(Vec::new()),
         };
         let found = BracketedBrent::default()
             .minimize(&score, Array1::from_elem(1, log_sigma0))
-            .and_then(|o| Ok((o.theta[0], score.fit::<CholeskySolver>(o.theta[0])?)));
+            .and_then(|o| Ok((o.theta[0], score.final_fit::<CholeskySolver>(o.theta[0])?)));
         match found {
             Ok((log_sigma, reml)) => {
                 let sigma = score.loss(log_sigma).sigma;
@@ -133,4 +187,14 @@ fn parametric_df(prep: &PreparedDesign) -> f64 {
         }
         _ => 1.0,
     }
+}
+
+/// R's default (type 7) sample quantile.
+fn quantile_type7(mut v: Array1<f64>, p: f64) -> f64 {
+    let s = v.as_slice_mut().expect("contiguous");
+    s.sort_by(f64::total_cmp);
+    let h = (s.len() - 1) as f64 * p;
+    let (lo, frac) = (h.floor() as usize, h - h.floor());
+    let hi = (lo + 1).min(s.len() - 1);
+    s[lo] + frac * (s[hi] - s[lo])
 }

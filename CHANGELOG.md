@@ -5,6 +5,48 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project is in
 beta (`0.x`), so minor bumps may carry breaking changes until the 1.0 surface
 is locked. Versions correspond to the published PyPI wheels.
 
+## [Unreleased]
+
+### Changed
+
+- **`fit_quantile(sigma="qgam")` now fits qgam's default pilot**, mgcv's
+  GCV.Cp, where 0.22.0 used REML. `qgam_pilot="REML"` (Rust:
+  `QgamOpts { pilot: QgamPilot::Reml, .. }`) is qgam's
+  `argGam = list(method = "REML")`. The GCV score is a Gaussian
+  `ScoreDerivatives` (analytic gradient and Hessian, checked against finite
+  differences) used only by this pilot. On five real datasets (n ≈ 2000,
+  qu 0.1 and 0.98, qgam's defaults) the curve gap to qgam 2.0.0 falls from
+  0.009–0.15% to at most 0.0017%.
+- The ELF fits inside the calibration start where mgcv's `initial.spg`
+  would, from the starting coefficients' working weights (on a 1-smooth
+  `k = 30` model at qu 0.98 the gap to qgam 2.0.0 went from 0.082% to 0.061%).
+- `gamrs::fit_quantile_qgam_with(design, x, y, tau, QgamOpts)` takes the
+  qgam release and the pilot; `fit_quantile_qgam` keeps `qgam()`'s defaults.
+
+### Added
+
+- **`qgam_version="1.3.4"`** (Rust: `QgamVersion::V1_3_4`) follows qgam
+  1.3.4's calibration where it differs from 2.0.0: the starting coefficients
+  (the pilot moved by the τ-quantile of its residuals), `err`'s degrees of
+  freedom (no intercept), the sandwich loss's inverses, and a cold final fit.
+  Against qgam 1.3.4 the curve gap is at most 0.0016% on the five datasets,
+  0.0035% on a 1-smooth `k = 30` model (qu 0.1 and 0.98) and 0.024% on a
+  4-smooth `k = 5` model (qu 0.95); with the 2.0.0 path it was 0.1–1.5%.
+  Fixtures for both releases and both pilots are in `tests/fixtures/qgam*`.
+
+### Fixed
+
+- **A single term on a column other than the first fitted the first
+  column.** `Gam(terms=[CrTerm(1)]).fit(X, y)` with several columns in `X`
+  went through the single-smooth path, which reads column 0.
+- **The CV σ search of `fit_quantile` / `tune_quantile_sigma` with several
+  columns and no `terms` fitted the first column only**, while the final fit
+  used every column; the σ it chose could be off by 2× or more.
+- `fit_quantile(sigma="qgam")` refuses shape-constrained terms instead of
+  fitting them unconstrained.
+- The low-level `GAM.fit` refuses an `x` with more than one column; it fits
+  one predictor and used to drop the rest.
+
 ## [0.22.0] — 2026-12-03
 
 ### Added

@@ -91,15 +91,22 @@ def _fit_elf_native(
     (gamrs's name for qgam's σ scale parameter). ``sigma=0.0`` defers to
     the Rust-side heuristic, matching v0.x semantics.
 
-    Single-smooth (``terms is None``): hits the native ``fit`` directly with
-    ``(k, design)``. Multi-smooth (``terms`` given): routes through
-    ``Gam(family="quantile", terms=...)`` so the additive design + the same
-    (τ, σ) plumbing apply; ``k`` / ``design`` are ignored. ``terms`` must be
+    One column and no ``terms``: hits the native ``fit`` directly with
+    ``(k, design)``. Several columns and no ``terms``: the
+    ``Gam(k_default=k, design=design)`` the final fit uses, one term per column.
+    ``terms`` given: ``Gam(family="quantile", terms=...)``; ``k`` / ``design``
+    are ignored. ``terms`` must be
     integer-column (resolved upfront by the caller) so it survives the CV
     row-slicing that drops the column-name context.
     """
-    if terms is not None:
-        g = Gam(family="quantile", terms=list(terms))
+    if terms is not None or x_2d.shape[1] > 1:
+        # The native single-smooth fit reads column 0 only; several columns
+        # get one term each, built as the final `Gam(k_default, design)` does.
+        g = (
+            Gam(family="quantile", terms=list(terms))
+            if terms is not None
+            else Gam(family="quantile", k_default=int(k), design=design)
+        )
         g._elf_tau = float(tau)  # type: ignore[attr-defined]
         g._elf_sigma = float(sigma)  # type: ignore[attr-defined]
         g.fit(x_2d, y)
@@ -350,6 +357,8 @@ def fit_quantile(
     coverage_calibrate: bool = False,
     preset: Optional[str] = None,
     terms: Optional[Sequence[Any]] = None,
+    qgam_version: Optional[str] = None,
+    qgam_pilot: Optional[str] = None,
 ) -> Gam:
     """Fit a quantile (ELF) GAM with σ chosen by K-fold pinball CV.
 
@@ -372,9 +381,14 @@ def fit_quantile(
       sigma: if given, skip CV and fit at this σ directly (escape hatch
         for callers that already have a tuned σ̂). ``"qgam"`` calibrates σ
         as ``qgam::qgam`` does by default (qgam 2.0.0 ``tuneLearnFast``,
-        REML pilot), in Rust; ``K_folds`` / ``brent_bracket`` / ``seed`` /
+        GCV.Cp pilot), in Rust; ``K_folds`` / ``brent_bracket`` / ``seed`` /
         ``xatol`` do not apply, and the calibration is on
         ``qgam_calibration_``. Needs ``design='cr'`` or ``terms``.
+      qgam_version: with ``sigma="qgam"``, the qgam release to follow where
+        their calibrations differ: ``"2.0.0"`` (default) or ``"1.3.4"``.
+      qgam_pilot: with ``sigma="qgam"``, how the Gaussian pilot chooses its
+        smoothing parameters (qgam's ``argGam = list(method=...)``):
+        ``"GCV.Cp"`` (default, as ``qgam()``) or ``"REML"``.
       coverage_calibrate: if True, after the fit shift the intercept so the
         empirical training coverage matches τ (qgam-style coverage
         calibration, ported from mgcv_rust). Cheap post-fit step.
@@ -405,6 +419,10 @@ def fit_quantile(
         raise ValueError(f"tau must be in (0, 1); got tau={tau}")
     if isinstance(sigma, str) and sigma != "qgam":
         raise ValueError(f"sigma must be a number or 'qgam'; got {sigma!r}")
+    if qgam_version is not None and sigma != "qgam":
+        raise ValueError("qgam_version applies only with sigma='qgam'")
+    if qgam_pilot is not None and sigma != "qgam":
+        raise ValueError("qgam_pilot applies only with sigma='qgam'")
 
     # Preset resolution mirrors mgcv_rust._quantile.fit_quantile.
     use_shash = False
@@ -439,7 +457,8 @@ def fit_quantile(
     # heuristic (degenerate pilot or scipy absent).
     if sigma == "qgam":
         return _fit_quantile_qgam(
-            x_2d_contig, y_contig, float(tau), int(k), design, resolved_terms, coverage_calibrate
+            x_2d_contig, y_contig, float(tau), int(k), design, resolved_terms, coverage_calibrate,
+            qgam_version or "2.0.0", qgam_pilot or "GCV.Cp",
         )
 
     co_val: Optional[float] = None
@@ -500,13 +519,17 @@ def _fit_quantile_qgam(
     design: str,
     terms: Optional[list[Any]],
     coverage_calibrate: bool,
+    version: str,
+    pilot: str,
 ) -> Gam:
     """`fit_quantile(sigma="qgam")`: the native qgam-calibrated ELF fit."""
     if terms is None:
         if design != "cr":
             raise ValueError("sigma='qgam' supports design='cr' or explicit terms")
         terms = [CrTerm(i, k=k) for i in range(x.shape[1])]
-    native, info = _gamrs_native.fit_quantile_qgam(x, y, [_term_to_tuple(t) for t in terms], tau)
+    native, info = _gamrs_native.fit_quantile_qgam(
+        x, y, [_term_to_tuple(t) for t in terms], tau, version, pilot
+    )
     g = Gam._wrap_native_fitted(native)
     g.family, g._gamrs_family, g.terms = "quantile", "elf", list(terms)
     coverage_shift = (

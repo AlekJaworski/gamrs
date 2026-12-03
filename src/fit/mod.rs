@@ -66,7 +66,7 @@ pub use canonical::{
 };
 pub use driver::{ExplicitInit, LambdaInit, MgcvInit, SmartInit, ZeroInit};
 pub use gaulss::{fit_gaulss, GaulssFit, GaulssOpts};
-pub use qgam::{fit_quantile_qgam, QgamCalibration};
+pub use qgam::{fit_quantile_qgam, fit_quantile_qgam_with, QgamCalibration, QgamOpts, QgamPilot, QgamVersion};
 pub use shash::{fit_shash, ShashGamFit, ShashGamOpts};
 
 /// Link kind tag carried on the [`FittedGam`] so `predict_ci` /

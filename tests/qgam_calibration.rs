@@ -1,5 +1,7 @@
-//! `fit_quantile_qgam` against qgam 2.0.0 (`qgam()` with its defaults, REML
-//! pilot) on synthetic fixtures from scripts/r/gen_qgam_calibration_fixtures.R.
+//! `fit_quantile_qgam_with` against qgam 2.0.0 and 1.3.4 (`qgam()` with its
+//! default GCV.Cp pilot, and with a REML one) on synthetic fixtures from
+//! scripts/r/gen_qgam_calibration_fixtures.R; the GCV pilot's derivatives
+//! against finite differences.
 
 use std::path::PathBuf;
 
@@ -7,10 +9,14 @@ use ndarray::{Array1, Array2};
 use serde::Deserialize;
 
 use gamrs::design::{Additive, TermSpec};
-use gamrs::fit_quantile_qgam;
+use gamrs::fit::qgam::pilot::GaussianGcv;
+use gamrs::traits::ScoreDerivatives;
+use gamrs::{fit_quantile_qgam_with, DesignStrategy, QgamOpts};
 
 #[derive(Deserialize)]
 struct Fixture {
+    qgam_version: String,
+    pilot: String,
     x: Vec<Vec<f64>>,
     y: Vec<f64>,
     k: usize,
@@ -44,7 +50,11 @@ fn problem(fx: &Fixture) -> (Additive, Array2<f64>, Array1<f64>) {
 fn check(name: &str) {
     let fx = load(name);
     let (design, x, y) = problem(&fx);
-    let (fit, cal) = fit_quantile_qgam(&design, x.view(), y.view(), fx.tau).expect("fit");
+    let opts = QgamOpts {
+        version: fx.qgam_version.parse().unwrap(),
+        pilot: fx.pilot.parse().unwrap(),
+    };
+    let (fit, cal) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).expect("fit");
     let curve = fit.predict(x.view()).expect("predict");
     let max_rel = curve
         .iter()
@@ -64,28 +74,66 @@ fn check(name: &str) {
     assert!(max_abs / scale < 1e-5, "curve off by {:.2e} of max|y|", max_abs / scale);
 }
 
-#[test]
-fn qgam_1d_heavy_tailed_upper_quantile() {
-    check("qgam_1d_t3_n400_q0.9");
+macro_rules! fixture_tests {
+    ($($test:ident => $name:literal),* $(,)?) => {
+        $(#[test] fn $test() { check($name); })*
+    };
 }
 
-#[test]
-fn qgam_2d_skewed_lower_quantile() {
-    check("qgam_2d_skew_n500_q0.2");
+fixture_tests! {
+    qgam_1d_heavy_tailed_upper_quantile => "qgam_1d_t3_n400_q0.9",
+    qgam_1d_heavy_tailed_upper_quantile_gcv => "qgam_1d_t3_n400_q0.9_gcv",
+    qgam_2d_skewed_lower_quantile => "qgam_2d_skew_n500_q0.2",
+    qgam_2d_skewed_lower_quantile_gcv => "qgam_2d_skew_n500_q0.2_gcv",
+    qgam134_1d_heavy_tailed_upper_quantile => "qgam134_1d_t3_n400_q0.9",
+    qgam134_1d_heavy_tailed_upper_quantile_gcv => "qgam134_1d_t3_n400_q0.9_gcv",
+    qgam134_2d_skewed_lower_quantile => "qgam134_2d_skew_n500_q0.2",
+    qgam134_2d_skewed_lower_quantile_gcv => "qgam134_2d_skew_n500_q0.2_gcv",
 }
 
 /// The calibration is a function of variance ratios and the pilot is
-/// equivariant, so rescaling y rescales the fit and log σ shifts by log c.
+/// equivariant, so rescaling y rescales the fit and log σ shifts by log c,
+/// to the precision of the search.
 #[test]
 fn qgam_calibration_is_equivariant_in_y() {
     let fx = load("qgam_2d_skew_n500_q0.2");
     let (design, x, y) = problem(&fx);
     let c = 1000.0;
-    let (a, ca) = fit_quantile_qgam(&design, x.view(), y.view(), fx.tau).unwrap();
-    let (b, cb) = fit_quantile_qgam(&design, x.view(), (&y * c).view(), fx.tau).unwrap();
-    assert!((cb.log_sigma - ca.log_sigma - c.ln()).abs() < 1e-6, "log σ {} vs {}", cb.log_sigma, ca.log_sigma);
+    let opts = QgamOpts::default();
+    let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).unwrap();
+    let (b, cb) = fit_quantile_qgam_with(&design, x.view(), (&y * c).view(), fx.tau, opts).unwrap();
+    // The ELF fits agree to ~1e-11 in the loss, which the flat optimum turns
+    // into log σ differences well inside Brent's tolerance (ε^¼ ≈ 1.2e-4).
+    let brent_tol = f64::EPSILON.powf(0.25);
+    let shift = cb.log_sigma - ca.log_sigma - c.ln();
+    assert!(shift.abs() < 0.1 * brent_tol, "log σ {} vs {}", cb.log_sigma, ca.log_sigma);
     assert!((cb.err - ca.err).abs() < 1e-9);
     let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
     let off = pa.iter().zip(&pb).map(|(u, v)| (v / c - u).abs()).fold(0.0, f64::max);
     assert!(off < 1e-6 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
+}
+
+/// The GCV score's gradient and Hessian against central differences of its
+/// value and gradient, at a point away from its minimum on two smooths.
+#[test]
+fn gcv_pilot_derivatives_match_finite_differences() {
+    let fx = load("qgam_2d_skew_n500_q0.2");
+    let (design, x, y) = problem(&fx);
+    let prep = design.prepare(x.view()).unwrap();
+    let score = GaussianGcv::new(&prep.x_design, y.view(), &prep.s_list);
+    let rho = Array1::from_vec(vec![1.3, -0.7]);
+    let (_, g, h) = score.value_grad_hess(&rho).unwrap();
+    let eps = 1e-5;
+    for j in 0..rho.len() {
+        let (mut up, mut dn) = (rho.clone(), rho.clone());
+        up[j] += eps;
+        dn[j] -= eps;
+        let fd_g = (score.value(&up).unwrap() - score.value(&dn).unwrap()) / (2.0 * eps);
+        assert!((fd_g - g[j]).abs() < 1e-6 * g[j].abs().max(1e-3), "grad[{j}] {} vs FD {fd_g}", g[j]);
+        let (gu, gd) = (score.value_and_grad(&up).unwrap().1, score.value_and_grad(&dn).unwrap().1);
+        for k in 0..rho.len() {
+            let fd_h = (gu[k] - gd[k]) / (2.0 * eps);
+            assert!((fd_h - h[[j, k]]).abs() < 1e-6 * h[[j, k]].abs().max(1e-3), "hess[{j},{k}] {} vs FD {fd_h}", h[[j, k]]);
+        }
+    }
 }

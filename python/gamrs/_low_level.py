@@ -92,6 +92,12 @@ class GAM:
     ) -> "GAM":
         x_arr = _ensure_2d_float64(x, name="x")
         y_arr = _ensure_1d_float64(y, name="y")
+        if x_arr.shape[1] != 1:
+            # The single-smooth designs read column 0 and would drop the rest.
+            raise ValueError(
+                f"GAM fits one predictor; x has {x_arr.shape[1]} columns. "
+                "Use gamrs.Gam for several predictors."
+            )
         if x_arr.shape[0] != y_arr.shape[0]:
             raise ValueError(
                 f"x and y must have the same length; got x={x_arr.shape[0]}, y={y_arr.shape[0]}"
