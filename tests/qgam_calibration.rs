@@ -53,6 +53,7 @@ fn check(name: &str) {
     let opts = QgamOpts {
         version: fx.qgam_version.parse().unwrap(),
         pilot: fx.pilot.parse().unwrap(),
+        ..QgamOpts::default()
     };
     let (fit, cal) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).expect("fit");
     let curve = fit.predict(x.view()).expect("predict");
@@ -136,4 +137,20 @@ fn gcv_pilot_derivatives_match_finite_differences() {
             assert!((fd_h - h[[j, k]]).abs() < 1e-6 * h[[j, k]].abs().max(1e-3), "hess[{j},{k}] {} vs FD {fd_h}", h[[j, k]]);
         }
     }
+}
+
+/// qgam's `lsig`: a fixed log σ skips the calibration and fits there; at the
+/// calibrated value it reproduces the calibrated fit.
+#[test]
+fn qgam_fixed_log_sigma_refits_the_calibrated_fit() {
+    let fx = load("qgam_2d_skew_n500_q0.2_gcv");
+    let (design, x, y) = problem(&fx);
+    let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, QgamOpts::default()).unwrap();
+    let fixed = QgamOpts { log_sigma: Some(ca.log_sigma), ..QgamOpts::default() };
+    let (b, cb) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, fixed).unwrap();
+    assert!(cb.evaluations.is_empty());
+    assert_eq!(cb.log_sigma, ca.log_sigma);
+    let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
+    let off = pa.iter().zip(&pb).map(|(u, v)| (u - v).abs()).fold(0.0, f64::max);
+    assert!(off < 1e-8 * pa.iter().map(|v| v.abs()).fold(0.0, f64::max), "curve off by {off}");
 }

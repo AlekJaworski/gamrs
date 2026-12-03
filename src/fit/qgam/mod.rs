@@ -77,10 +77,13 @@ impl std::str::FromStr for QgamVersion {
 }
 
 /// The choices `qgam()` takes that change the calibration.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct QgamOpts {
     pub version: QgamVersion,
     pub pilot: QgamPilot,
+    /// qgam's `lsig`: fit at this log learning rate (in the units of `y`)
+    /// instead of calibrating it.
+    pub log_sigma: Option<f64>,
 }
 
 /// qgam's largest `err`: past it qgam gives up.
@@ -105,7 +108,7 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
     tau: f64,
     opts: QgamOpts,
 ) -> Result<(FittedGam, QgamCalibration)> {
-    let QgamOpts { version, pilot } = opts;
+    let QgamOpts { version, pilot, log_sigma: fixed } = opts;
     check_tau(tau)?;
     let prep = design.prepare(x)?;
     // The ELF fits below do not impose shape constraints.
@@ -147,9 +150,13 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
             version,
             evaluations: RefCell::new(Vec::new()),
         };
-        let found = BracketedBrent::default()
-            .minimize(&score, Array1::from_elem(1, log_sigma0))
-            .and_then(|o| Ok((o.theta[0], score.final_fit::<CholeskySolver>(o.theta[0])?)));
+        let chosen = match fixed {
+            Some(ls) => Ok(ls),
+            None => BracketedBrent::default()
+                .minimize(&score, Array1::from_elem(1, log_sigma0))
+                .map(|o| o.theta[0]),
+        };
+        let found = chosen.and_then(|ls| Ok((ls, score.final_fit::<CholeskySolver>(ls)?)));
         match found {
             Ok((log_sigma, reml)) => {
                 let sigma = score.loss(log_sigma).sigma;

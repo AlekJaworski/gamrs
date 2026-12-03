@@ -1918,10 +1918,11 @@ fn qgam_err_param(r: PyReadonlyArray1<'_, f64>, d: f64, tau: f64) -> PyResult<f6
 /// Fit the `tau` quantile with the ELF learning rate σ calibrated as qgam's
 /// `tuneLearnFast` does (see `gamrs::fit_quantile_qgam_with`). `version` is
 /// the qgam release, "2.0.0" or "1.3.4"; `pilot` the Gaussian pilot's
-/// method, "GCV.Cp" or "REML". Returns the fit and the calibration:
+/// method, "GCV.Cp" or "REML"; `log_sigma` fixes qgam's `lsig` instead of
+/// calibrating it. Returns the fit and the calibration:
 /// `{log_sigma, err, co, evaluations: [(log σ, loss)]}`.
 #[pyfunction]
-#[pyo3(signature = (x, y, terms, tau, version="2.0.0", pilot="GCV.Cp"))]
+#[pyo3(signature = (x, y, terms, tau, version="2.0.0", pilot="GCV.Cp", log_sigma=None))]
 fn fit_quantile_qgam<'py>(
     py: Python<'py>,
     x: PyReadonlyArray2<'py, f64>,
@@ -1930,10 +1931,12 @@ fn fit_quantile_qgam<'py>(
     tau: f64,
     version: &str,
     pilot: &str,
+    log_sigma: Option<f64>,
 ) -> PyResult<(PyFittedGam, Bound<'py, pyo3::types::PyDict>)> {
     let opts = crate::fit::QgamOpts {
         version: version.parse().map_err(map_err)?,
         pilot: pilot.parse().map_err(map_err)?,
+        log_sigma,
     };
     let x_owned: Array2<f64> = x.as_array().to_owned();
     let y_owned: Array1<f64> = y.as_array().to_owned();
