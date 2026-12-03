@@ -84,6 +84,12 @@ fn check<L, K, V, P>(
         prep.mp,
         prep.log_pseudo_det_s_list.clone(),
     );
+    assert_grad_matches_fd(label, &score);
+}
+
+/// Central FD of `score.value` against the analytic gradient, at two probes
+/// away from the optimum.
+fn assert_grad_matches_fd<S: ScoreDerivatives>(label: &str, score: &S) {
     for rho in [[0.0, 2.0], [4.0, -1.0]] {
         let theta = Array1::from_vec(rho.to_vec());
         let (_, g) = score.value_and_grad(&theta).unwrap();
@@ -201,4 +207,40 @@ fn inverse_gaussian_log_grad_matches_fd() {
         InverseGaussian,
         MgcvTwoSigmaProfile,
     );
+}
+
+/// ELF's working weight depends on β̂ like any GLM's; its inner solver must
+/// supply the same log|A| chain (it did not until the qgam calibration work).
+#[test]
+fn elf_grad_matches_fd() {
+    use gamrs::family::{elf_identity, ElfLoss};
+    use gamrs::inner::{ArmijoElfInner, ArmijoElfOpts};
+    let (prep, eta, mut next) = design(300);
+    // A skewed response, so τ = 0.9 sits in a sloping part of the density.
+    let y = eta.mapv(|e| e + (-next().ln()) * 0.5);
+    let (tau, sigma, lambda) = (0.9, 0.05, 0.03);
+    let inner = ArmijoElfInner::<CholeskySolver> {
+        x_design: prep.x_design.clone(),
+        y: y.clone(),
+        prior_weights: None,
+        s_list: prep.s_list.clone(),
+        family: elf_identity(tau, sigma, lambda),
+        opts: ArmijoElfOpts {
+            tol: 1e-13,
+            ..ArmijoElfOpts::default()
+        },
+        beta_init: None,
+        _solver: PhantomData,
+    };
+    let score = EnvelopeScore::<ElfLoss, _, _, CholeskySolver>::with_inner(
+        inner,
+        ElfLoss { tau, sigma, lambda },
+        FixedAtOneProfile,
+        y,
+        prep.s_list.clone(),
+        prep.rank_s_list.clone(),
+        prep.mp,
+        prep.log_pseudo_det_s_list.clone(),
+    );
+    assert_grad_matches_fd("elf", &score);
 }

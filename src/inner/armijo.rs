@@ -12,6 +12,7 @@
 use std::marker::PhantomData;
 
 use ndarray::{Array1, Array2};
+use ndarray_linalg::Cholesky;
 
 use crate::error::{GamrsError, Result};
 use crate::family::{ElfLoss, ElfVariance, Family, IdentityLink};
@@ -96,6 +97,31 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         let s_total = crate::design::combined_s(&self.s_list, rho, self.x_design.ncols());
         self.armijo_loop(s_total)
     }
+
+    /// The ELF working weight depends on β, so `log|A|` does too: without
+    /// this term the outer search stops where the β-frozen gradient vanishes,
+    /// not at mgcv's LAML optimum. Identity link and Newton weights make `A`
+    /// the exact penalised Hessian, so `dβ̂/dρ_k = −λ_k A⁻¹ S_k β̂`.
+    fn fisher_log_det_beta_chain(
+        &self,
+        fit: &Self::Fit,
+        rho: &Array1<f64>,
+        s_blocks: &[crate::design::PenaltyBlock],
+    ) -> Option<Vec<f64>> {
+        let dw_deta = fit.dw_deta.as_ref()?;
+        let xs = self.x_design.split();
+        let a_inv = fit.a_inv_ref();
+        let lev = xs.leverage(a_inv.view());
+        Some(
+            (self.s_list.iter().zip(s_blocks).enumerate())
+                .map(|(k, (s_k, b))| {
+                    let rhs = b.s_dot(s_k.view(), fit.beta.view()).mapv(|v| -rho[k].exp() * v);
+                    let db = a_inv.dot(&rhs);
+                    (dw_deta * &xs.dot_vec(db.view()) * &lev).sum()
+                })
+                .collect(),
+        )
+    }
 }
 
 impl<S: LinearSolver> ArmijoElfInner<S> {
@@ -145,9 +171,6 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         let mut obj_cur = elf_pen_deviance(&beta);
         let mut converged = false;
         let mut iter = 0usize;
-        // Last accepted A (with safety ridge) — needed if we never re-build
-        // A at convergence with the configured backend.
-        let mut last_a: Option<Array2<f64>> = None;
 
         for outer_iter in 0..self.opts.max_iters {
             iter = outer_iter + 1;
@@ -171,34 +194,22 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             let mut a = self.x_design.split().xtwx(w.view());
             add_penalty(&mut a, &s_total, lambda_pen);
 
-            // RHS = X' (W·η + g) — well-defined at saturation.
-            let weta_plus_g: Array1<f64> = w
-                .iter()
-                .zip(eta.iter())
-                .zip(g.iter())
-                .map(|((&wi, &etai), &gi)| wi * etai + gi)
-                .collect();
-            let xt_rhs = self.x_design.t().dot(&weta_plus_g);
-
-            // Tiny ridge for stability when sat-weights collapse — same
-            // shape as v0.x's `pirls_ridge_scale` / `build_penalised_a_with_ridge`.
-            // The in-loop solve stays on Cholesky (with safety ridge) because
-            // saturation makes A's smallest eigenvalues so small that Cholesky
-            // is empirically the most reliable factor at this scale; the
-            // configured `S` backend kicks in at convergence (one re-factor).
-            let a_ridged = a.clone();
-            let chol_trial = cholesky_with_safety_ridge(a_ridged, "ELF")?;
-            let z = chol_forward_solve(&chol_trial, xt_rhs.view());
-            let beta_proposed = chol_back_solve(&chol_trial, z.view());
+            // Newton direction on the penalised objective: A·Δ = X'g − Sβ.
+            // Solving for β itself as A·β = X'(Wη + g) is the same step, but a
+            // safety ridge r then becomes an extra penalty r·|β|² at the fixed
+            // point. The ridge is only a fallback for a failed factorisation:
+            // ridged steps converge linearly along A's weakest directions.
+            let grad = self.x_design.t().dot(&g) - s_total.dot(&beta) * lambda_pen;
+            let chol_trial = match a.cholesky(ndarray_linalg::UPLO::Lower) {
+                Ok(c) => c,
+                Err(_) => cholesky_with_safety_ridge(a, "ELF")?,
+            };
+            let z = chol_forward_solve(&chol_trial, grad.view());
+            let direction = chol_back_solve(&chol_trial, z.view());
 
             // Armijo backtracking on the penalised ELF objective. Direction
             // is the full Newton step; α starts at 1, halves until the
             // objective does not increase (per v0.x's `1e-10` slack).
-            let direction: Vec<f64> = beta_proposed
-                .iter()
-                .zip(beta.iter())
-                .map(|(&bn, &bo)| bn - bo)
-                .collect();
             let mut alpha = 1.0_f64;
             let mut accepted = false;
             let mut beta_new = beta.clone();
@@ -228,7 +239,6 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
                 .fold(0.0_f64, f64::max);
             beta = beta_new;
             obj_cur = obj_new;
-            last_a = Some(a);
 
             if max_change < self.opts.tol {
                 converged = true;
@@ -262,48 +272,29 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             deviance += parts.deviance;
         }
 
-        // Re-factor A with the configured `S` backend at the converged β so
-        // the score body sees a backend-consistent factor (the in-loop
-        // safety-ridge Cholesky was for stability, not the surface the
-        // score reads). Match v0.x's pattern: tiny diag ridge for stability
-        // here too, then `S::factorize`.
-        let a_for_factor = match last_a {
-            Some(a) => a,
-            None => {
-                // Never-accepted path: rebuild A at converged β.
-                let mut a = self.x_design.split().xtwx(working_weights.view());
-                add_penalty(&mut a, &s_total, lambda_pen);
-                a
+        // A at the converged β, unridged as in mgcv: it is the surface the
+        // score's log|A| and the covariance read. The ridge is only a fallback.
+        let mut a_final = self.x_design.split().xtwx(working_weights.view());
+        add_penalty(&mut a_final, &s_total, lambda_pen);
+        let a_factor = match S::factorize(a_final.clone()) {
+            Ok(f) => f,
+            Err(_) => {
+                let max_diag = a_final.diag().iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
+                for i in 0..p {
+                    a_final[[i, i]] += 1e-7 * max_diag;
+                }
+                S::factorize(a_final)?
             }
         };
-        let mut a_final = a_for_factor;
-        let max_diag = a_final
-            .diag()
-            .iter()
-            .map(|v| v.abs())
-            .fold(1.0_f64, f64::max);
-        let ridge = 1e-7 * max_diag;
-        for i in 0..p {
-            a_final[[i, i]] += ridge;
-        }
-        let a_factor = S::factorize(a_final)?;
 
         let _ = self.prior_weights.as_ref();
 
-        // Per-obs `∂W/∂η` for the analytic outer-Newton Hessian's W-chain.
-        // ELF is identity-link (μ = η) with `W = ½·∂²L/∂μ²`, so
-        // `∂W/∂η = ½·∂³L/∂μ³`. We get the third derivative by a tight
-        // central difference of `½·d2l_dmu` (the ELF sigmoid pieces are
-        // smooth; analytic d3 is not exposed by `elf_parts`).
-        let mut dw_deta = Array1::<f64>::zeros(n);
-        let hfd = 1e-5_f64;
-        for i in 0..n {
-            let wp = 0.5
-                * crate::family::elf_parts(self.y[i], eta[i] + hfd, tau, sigma, lambda_elf).d2l_dmu;
-            let wm = 0.5
-                * crate::family::elf_parts(self.y[i], eta[i] - hfd, tau, sigma, lambda_elf).d2l_dmu;
-            dw_deta[i] = (wp - wm) / (2.0 * hfd);
-        }
+        // `W = s(1−s)/(λσ)` with `s = sigmoid((y−η)/λ)`, so
+        // `∂W/∂η = −(1−2s)·s(1−s)/(λ²σ)` (qgam's `Dmu3 / 2`).
+        let dw_deta: Array1<f64> = Array1::from_shape_fn(n, |i| {
+            let s = crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf).sigmoid;
+            -(1.0 - 2.0 * s) * s * (1.0 - s) / (lambda_elf * lambda_elf * sigma)
+        });
 
         Ok(GaussianInnerFit::<S> {
             beta,
