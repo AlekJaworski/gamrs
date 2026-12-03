@@ -13,8 +13,11 @@
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 
+pub mod brent;
 pub mod fast_reml;
 mod step;
+
+pub use brent::{BracketedBrent, Brent};
 
 use step::inf_norm;
 

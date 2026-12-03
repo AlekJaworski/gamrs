@@ -124,61 +124,41 @@ fn response_scale(y: ArrayView1<f64>) -> f64 {
     }
 }
 
-/// ELF (quantile) driver. `tau`, `init_sigma`, `init_lambda` are read
-/// off `family.loss` at the canonical dispatch site.
-pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
-    prep: PreparedDesign,
-    x: ArrayView2<f64>,
+/// One ELF REML fit at fixed `(τ, σ, λ)`, on a response already in the units
+/// the caller fits in. The pieces the calibration of σ reads as well as the
+/// driver below: the converged inner fit at the outer optimum.
+pub(crate) struct ElfReml<S: LinearSolver> {
+    pub outer: crate::traits::OuterFit,
+    pub fit: GaussianInnerFit<S>,
+    pub stats: crate::stats::FitStatsSnapshot,
+}
+
+/// Where an ELF REML fit starts: the outer `ρ` and the inner `β`.
+pub(crate) struct ElfStart {
+    pub rho: Array1<f64>,
+    pub beta: Array1<f64>,
+}
+
+pub(crate) fn elf_reml<S: LinearSolver>(
+    prep: &PreparedDesign,
     y: ArrayView1<f64>,
     prior_weights: Option<ArrayView1<f64>>,
-    tau: f64,
-    init_sigma: f64,
-    init_lambda: f64,
-) -> Result<FittedGam> {
-    if !(tau > 0.0 && tau < 1.0) {
-        return Err(GamrsError::InvalidParameter(format!(
-            "Quantile (ELF) tau must be in the open interval (0, 1) — \
-             0/1 are degenerate (point mass at min/max); got tau={tau}"
-        )));
-    }
-
-    let n = x.nrows();
-    let n_terms = prep.s_list.len();
-
-    // Fit in units of sd(y). The ELF working weights scale as 1/y², so in raw
-    // units the optimal λ moves by 1/c² when y is multiplied by c, while the
-    // outer Newton starts at ρ = 0 inside a fixed box: on house prices in
-    // dollars it stopped at λ ≈ 1 with the smooth shrunk to nothing. A
-    // quantile is equivariant to rescaling y, so the fit is done on y/s and
-    // mapped back.
-    let y_scale = response_scale(y);
-    let y_std: Array1<f64> = y.mapv(|v| v / y_scale);
-    let y = y_std.view();
-    let init_sigma = init_sigma / y_scale;
-    let init_lambda = init_lambda / y_scale;
-
-    let (beta_init, sigma2_hat) = qgam_warm_start(&prep, y, tau)?;
-    let (sigma, lambda_elf) = derive_elf_sigma_lambda(init_sigma, init_lambda, sigma2_hat, tau);
-
-    // ─── Outer Newton on ρ = log λ_pen ───
-    let prior = prior_weights.map(|w| w.to_owned());
+    loss: ElfLoss,
+    start: ElfStart,
+) -> Result<ElfReml<S>> {
     let inner = ArmijoElfInner::<S> {
         x_design: prep.x_design.clone(),
         y: y.to_owned(),
-        prior_weights: prior,
+        prior_weights: prior_weights.map(|w| w.to_owned()),
         s_list: prep.s_list.clone(),
-        family: elf_identity(tau, sigma, lambda_elf),
+        family: elf_identity(loss.tau, loss.sigma, loss.lambda),
         opts: ArmijoElfOpts::default(),
-        beta_init: Some(beta_init),
+        beta_init: Some(start.beta),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, ArmijoElfInner<S>, FixedAtOneProfile, S>::with_inner(
         inner,
-        ElfLoss {
-            tau,
-            sigma,
-            lambda: lambda_elf,
-        },
+        loss,
         FixedAtOneProfile,
         y.to_owned(),
         prep.s_list.clone(),
@@ -190,23 +170,78 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     crate::outer::reject_unsupported_algorithm("quantile (ELF)")?;
     let outer_solver =
         NewtonWithHalving::new(crate::outer::resolve_tuning(&score.loss).to_newton_opts());
-    let outer = outer_solver.minimize(&score, Array1::<f64>::zeros(n_terms))?;
+    let outer = outer_solver.minimize(&score, start.rho)?;
 
     let cold: GaussianInnerFit<S> = score.inner.fit(&outer.theta)?;
     // An unconverged cold solve is redone from where the search left off, as in driver.rs.
-    let final_fit = if cold.converged {
+    let fit = if cold.converged {
         cold
     } else {
         let warm = score.ift_propagated_beta(&outer.theta).unwrap_or(cold.beta);
         score.inner.fit_warm(&outer.theta, Some(&warm))?
     };
-    let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
-    let edf_per_term = compute_edf_per_term(
-        &prep.s_list,
-        &outer.theta,
-        prep.x_design.ncols(),
-        &final_fit,
-    );
+    Ok(ElfReml {
+        outer,
+        fit,
+        stats: score.stats.snapshot(),
+    })
+}
+
+pub(crate) fn check_tau(tau: f64) -> Result<()> {
+    if tau > 0.0 && tau < 1.0 {
+        return Ok(());
+    }
+    Err(GamrsError::InvalidParameter(format!(
+        "Quantile (ELF) tau must be in the open interval (0, 1) — \
+         0/1 are degenerate (point mass at min/max); got tau={tau}"
+    )))
+}
+
+/// ELF (quantile) driver. `tau`, `init_sigma`, `init_lambda` are read
+/// off `family.loss` at the canonical dispatch site.
+pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
+    prep: PreparedDesign,
+    x: ArrayView2<f64>,
+    y: ArrayView1<f64>,
+    prior_weights: Option<ArrayView1<f64>>,
+    tau: f64,
+    init_sigma: f64,
+    init_lambda: f64,
+) -> Result<FittedGam> {
+    check_tau(tau)?;
+
+    // Fit in units of sd(y). The ELF working weights scale as 1/y², so in raw
+    // units the optimal λ moves by 1/c² when y is multiplied by c, while the
+    // outer Newton starts at ρ = 0 inside a fixed box: on house prices in
+    // dollars it stopped at λ ≈ 1 with the smooth shrunk to nothing. A
+    // quantile is equivariant to rescaling y, so the fit is done on y/s and
+    // mapped back.
+    let y_scale = response_scale(y);
+    let y_std: Array1<f64> = y.mapv(|v| v / y_scale);
+    let (beta, sigma2_hat) = qgam_warm_start(&prep, y_std.view(), tau)?;
+    let (sigma, lambda) =
+        derive_elf_sigma_lambda(init_sigma / y_scale, init_lambda / y_scale, sigma2_hat, tau);
+    let loss = ElfLoss { tau, sigma, lambda };
+    let start = ElfStart {
+        rho: Array1::zeros(prep.s_list.len()),
+        beta,
+    };
+    let reml = elf_reml::<S>(&prep, y_std.view(), prior_weights, loss, start)?;
+    Ok(elf_fitted_gam(prep, x.nrows(), reml, sigma, y_scale))
+}
+
+/// The `FittedGam` of an ELF REML fit made in units of `y_scale`.
+pub(crate) fn elf_fitted_gam<S: LinearSolver>(
+    prep: PreparedDesign,
+    n: usize,
+    reml: ElfReml<S>,
+    sigma: f64,
+    y_scale: f64,
+) -> FittedGam {
+    let ElfReml { outer, fit, stats } = reml;
+    let edf = compute_edf(&prep.x_design, &fit.a_weights, &fit);
+    let edf_per_term =
+        compute_edf_per_term(&prep.s_list, &outer.theta, prep.x_design.ncols(), &fit);
 
     // scale = σ (the ELF likelihood scale). Quantile users want it for
     // diagnostics; mgcv reports `scale = 1`, we deliberately diverge. The
@@ -214,11 +249,11 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     // A = X'WX + λS is the posterior precision and Vp = A⁻¹, as mgcv's.
     // Back to the units of y: β and σ scale by s; the working weights carry
     // 1/s², so the raw-unit λ is λ/s² and A⁻¹ picks up s².
-    let vcov = compute_vcov(&final_fit, 1.0) * y_scale.powi(2);
+    let vcov = compute_vcov(&fit, 1.0) * y_scale.powi(2);
     let rho_vec: Array1<f64> = outer.theta.mapv(|r| r - 2.0 * y_scale.ln());
     let lambda_vec: Array1<f64> = rho_vec.iter().map(|&r| r.exp()).collect();
-    Ok(FittedGam {
-        beta: final_fit.beta * y_scale,
+    FittedGam {
+        beta: &fit.beta * y_scale,
         rho: rho_vec,
         lambda: lambda_vec,
         scale: sigma * y_scale,
@@ -226,12 +261,12 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
         edf_per_term,
         n,
         n_iters: outer.iterations,
-        converged: outer.converged && final_fit.converged,
+        converged: outer.converged && fit.converged,
         reml_value: outer.value,
         predictor: prep.predictor,
         vcov,
         link_kind: LinkKind::Identity,
         shape_params: Array1::zeros(0),
-        stats: score.stats.snapshot(),
-    })
+        stats,
+    }
 }
