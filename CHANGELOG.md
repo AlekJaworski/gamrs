@@ -5,6 +5,44 @@ based on [Keep a Changelog](https://keepachangelog.com/); this project is in
 beta (`0.x`), so minor bumps may carry breaking changes until the 1.0 surface
 is locked. Versions correspond to the published PyPI wheels.
 
+## [0.22.0rc1] — 2026-12-03
+
+Pre-release.
+
+### Added
+
+- **`fit_quantile(sigma="qgam")` and `gamrs::fit_quantile_qgam`: the ELF
+  learning rate σ chosen as `qgam::qgam()` chooses it by default** (qgam
+  2.0.0 `tuneLearnFast` with the `calFast` loss). A Gaussian REML pilot sets
+  the loss smoothness `err` from a SHASH fit to its residuals; Brent, inside
+  qgam's bracket expansion, minimises the calibration loss over log σ. The
+  Brent searches are `OuterSolver`s (`Brent`, `BracketedBrent`) and the loss
+  is a `ScoreDerivatives`, so there is no separate engine. Against qgam 2.0.0:
+  synthetic fixtures match `err` to 1e-6 and the curve to 5e-7 of max|y|; on
+  five real datasets (n ≈ 2000, qu 0.1 and 0.98) the curve gap falls from
+  0.5–3.9% (5-fold CV σ) to 0.01–0.14%, at 0.4–1.9 s a fit against qgam's
+  1.0–4.2 s.
+  Differences from qgam, on purpose: the pilot is REML (qgam's default is
+  GCV.Cp); the SHASH fit is solved to convergence; each loss evaluation keeps
+  the lower-REML of a cold and a warm ELF fit, where qgam's warm start alone
+  can stop on a REML plateau and the loss jumps by a few percent.
+- `special::pnorm` / `special::qnorm`, R's algorithms.
+
+### Fixed
+
+- **The quantile (ELF) fit reaches its penalised optimum.** The inner solve
+  now takes Newton steps on the unridged system and the REML gradient carries
+  the dW/dη chain term; before, curves at a given σ were up to 2.9% off qgam's
+  own fit. Now within 2.3e-4.
+- **Quantile standard errors are A⁻¹ as in mgcv**, not σ·A⁻¹ (they were
+  ~0.08× mgcv's), and the covariance scales with y².
+
+### Changed
+
+- `gamrs._shash.fit_shash` / `compute_err_param` (`preset="fast_oos"`) use the
+  Rust SHASH solver: one solver for both paths. `err` moves by under 2e-8
+  relative away from the SHASH mode, up to 2.3e-4 at τ = 0.5.
+
 ## [0.21.0] — 2026-11-26
 
 ### Fixed
