@@ -26,9 +26,9 @@ use crate::traits::{CoordsKind, ScoreDerivatives};
 use super::QgamVersion;
 
 /// The calibration loss over `θ = [log σ]`, everything in the units of
-/// `y_std = y / sd(y)`: the fits, the loss (a function of ratios of
-/// variances, the same in any units), and σ itself, so that Brent's
-/// tolerance `√ε·|log σ| + tol` does not move with the units of `y` either.
+/// `y_std = y / y_scale` ([`QgamUnits`](super::QgamUnits)): the fits, the
+/// loss (a function of ratios of variances, the same in any units), and σ
+/// itself, so that Brent's tolerance `√ε·|log σ| + tol` sees those units too.
 pub(crate) struct CalFastLoss<'a> {
     pub prep: &'a PreparedDesign,
     pub y_std: Array1<f64>,
@@ -96,7 +96,7 @@ impl CalFastLoss<'_> {
 
     /// The fit runs mgcv's own outer iteration: on a REML plateau the answer
     /// is where mgcv's convergence test stops, not an optimum. Its tolerances
-    /// see the REML of `y_std`, as mgcv's would given standardised data.
+    /// see the REML of `y_std`, as mgcv's would given that data.
     fn fit_from<S: LinearSolver>(&self, log_sigma: f64, start: ElfStart) -> Result<ElfReml<S>> {
         let outer = MgcvNewton::default();
         elf_reml::<S, _>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start, &outer)

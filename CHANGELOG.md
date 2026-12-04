@@ -7,6 +7,26 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Added
+
+- **`qgam_units="raw"`** (Rust: `QgamOpts { units: QgamUnits::Raw, .. }`;
+  the `fit_quantile_qgam` binding's `units="raw"`)
+  reproduces qgam on y as given. mgcv's tolerances are not scale-free, so
+  where its searches stop on a flat REML or GCV criterion depends on the
+  units of y; raw units let them see y unscaled, as qgam does. This mode is
+  NOT scale-invariant: fitting `1000·y` moves log σ by `ln 1000` only to
+  ~1e-3. The default, `qgam_units="standardized"`, is unchanged and
+  equivariant in y. Max curve gap to qgam on y as given, qgam's defaults,
+  both pilots, raw units (standardized units in brackets):
+
+  | Data | vs 2.0.0 | vs 1.3.4 |
+  |---|---|---|
+  | five real datasets, n ≈ 2000, qu 0.1 and 0.98 | ≤ 0.00026% (≤ 0.00041%) | ≤ 0.00012% (≤ 0.018%) |
+  | 1-smooth `k = 30`, qu 0.1 | < 0.00005% (≤ 0.0019%) | < 0.00005% (≤ 0.0026%) |
+  | 1-smooth `k = 30`, qu 0.98 | ≤ 0.0027% (≤ 0.15%) | < 0.00005% (≤ 0.0045%) |
+  | 4-smooth `k = 5`, qu 0.95 | ≤ 0.0004% (≤ 0.045%) | ≤ 0.0004% (≤ 0.050%) |
+  | 2-smooth `k = 5`, qu 0.95 | ≤ 0.00015% (≤ 0.0022%) | ≤ 0.00013% (≤ 0.0024%) |
+
 ## [0.23.0rc1] — 2026-12-04
 
 ### Changed

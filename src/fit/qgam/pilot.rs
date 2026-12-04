@@ -52,18 +52,18 @@ pub(crate) struct Pilot {
     pub edf_per_term: Array1<f64>,
 }
 
-/// The pilot is fitted on `y / sd(y)`, as `gam()` would fit standardised
-/// data, so that mgcv's absolute and score-relative tolerances, and with them
-/// where a search on a flat criterion stops, do not depend on the units of
-/// `y`; its coefficients and scale are then put back in those units.
+/// The pilot is fitted on `y / y_scale` ([`QgamUnits`](super::QgamUnits)),
+/// the units mgcv's absolute and score-relative tolerances see, and with them
+/// where a search on a flat criterion stops; its coefficients and scale are
+/// then put back in the units of `y`.
 pub(crate) fn fit_pilot<D: DesignStrategy>(
     method: QgamPilot,
     design: &D,
     prep: &PreparedDesign,
     x: ArrayView2<f64>,
     y: ArrayView1<f64>,
+    y_scale: f64,
 ) -> Result<Pilot> {
-    let y_scale = crate::fit::quantile::response_scale(y);
     let y_std = y.mapv(|v| v / y_scale);
     let std = match method {
         // mgcv's own outer iteration, as for the ELF fits: a smooth heading

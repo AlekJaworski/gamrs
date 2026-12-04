@@ -21,14 +21,15 @@ CASES = ["1d_t3_n400_q0.9", "2d_skew_n500_q0.2"]
 NAMES = [f"{v}_{c}{p}" for v in ("qgam", "qgam134") for c in CASES for p in ("", "_gcv")]
 
 
+@pytest.mark.parametrize("units", ["standardized", "raw"])
 @pytest.mark.parametrize("name", NAMES)
-def test_qgam_calibration_matches_qgam(name):
+def test_qgam_calibration_matches_qgam(name, units):
     fx = load_fixture(name)
     x = np.asarray(fx["x"], dtype=np.float64)
     y = np.asarray(fx["y"], dtype=np.float64)
     g = gamrs.fit_quantile(
         x, y, fx["tau"], k=fx["k"], sigma="qgam",
-        qgam_version=fx["qgam_version"], qgam_pilot=fx["pilot"],
+        qgam_version=fx["qgam_version"], qgam_pilot=fx["pilot"], qgam_units=units,
     )
     cal = g.qgam_calibration_
     assert cal["err"] == pytest.approx(fx["err"], rel=1e-4)
@@ -43,7 +44,9 @@ def test_qgam_sigma_rejects_unknown_string():
         gamrs.fit_quantile(np.arange(50.0), np.arange(50.0), 0.5, sigma="cv")
 
 
-@pytest.mark.parametrize("arg", [{"qgam_version": "1.3.4"}, {"qgam_pilot": "REML"}])
+@pytest.mark.parametrize(
+    "arg", [{"qgam_version": "1.3.4"}, {"qgam_pilot": "REML"}, {"qgam_units": "raw"}]
+)
 def test_qgam_options_need_qgam_sigma(arg):
     with pytest.raises(ValueError, match="only with sigma='qgam'"):
         gamrs.fit_quantile(np.arange(50.0), np.arange(50.0), 0.5, sigma=1.0, **arg)
@@ -53,3 +56,9 @@ def test_qgam_rejects_unknown_pilot():
     x = np.linspace(0, 1, 100)
     with pytest.raises(ValueError, match="GCV.Cp"):
         gamrs.fit_quantile(x, np.sin(6 * x), 0.5, sigma="qgam", qgam_pilot="ML")
+
+
+def test_qgam_rejects_unknown_units():
+    x = np.linspace(0, 1, 100)
+    with pytest.raises(ValueError, match="standardized"):
+        gamrs.fit_quantile(x, np.sin(6 * x), 0.5, sigma="qgam", qgam_units="natural")

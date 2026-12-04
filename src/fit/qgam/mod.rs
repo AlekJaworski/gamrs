@@ -17,6 +17,10 @@
 //! 4. The final fit is the ELF REML fit at the chosen σ, warm-started from
 //!    the lowest-loss evaluation. A given `log_sigma` skips 1–3.
 //!
+//! Every fit sees `y / sd(y)` by default ([`QgamUnits::Standardized`]), so
+//! the path is equivariant in `y`; [`QgamUnits::Raw`] lets mgcv's tolerances
+//! see `y` as given, as qgam does, and is not.
+//!
 //! [`QgamPilot::Reml`] is qgam's `argGam = list(method = "REML")`. Deliberate
 //! difference from qgam: the SHASH fit inside `err` is solved to convergence
 //! (see [`err`]).
@@ -83,11 +87,52 @@ impl std::str::FromStr for QgamVersion {
     }
 }
 
+/// The units of `y` that mgcv's tolerances see. They are not scale-free
+/// (`newton`'s are relative to the REML score, which moves by `(n − Mp)·ln c`
+/// when `y` is scaled by `c`; `magic`'s are absolute in the GCV score, which
+/// scales by `c²`), so on a flat criterion where a search stops, and with it
+/// the fit, depends on them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QgamUnits {
+    /// `y / sd(y)`, as qgam would see standardised data (the default): the
+    /// fit is equivariant in `y`; fitting `c·y` scales the curve by `c` and
+    /// shifts log σ by `ln c`.
+    #[default]
+    Standardized,
+    /// `y` as given, as qgam sees it: reproduces qgam's fit on this `y`, and
+    /// so its dependence on the units of `y`. NOT scale-invariant.
+    Raw,
+}
+
+impl QgamUnits {
+    /// The scale the fits divide `y` by.
+    fn y_scale(self, y: ArrayView1<f64>) -> f64 {
+        match self {
+            Self::Standardized => crate::fit::quantile::response_scale(y),
+            Self::Raw => 1.0,
+        }
+    }
+}
+
+impl std::str::FromStr for QgamUnits {
+    type Err = GamrsError;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "standardized" => Ok(Self::Standardized),
+            "raw" => Ok(Self::Raw),
+            other => Err(GamrsError::InvalidParameter(format!(
+                "qgam units must be \"standardized\" or \"raw\"; got {other:?}"
+            ))),
+        }
+    }
+}
+
 /// The choices `qgam()` takes that change the calibration.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct QgamOpts {
     pub version: QgamVersion,
     pub pilot: QgamPilot,
+    pub units: QgamUnits,
     /// qgam's `lsig`: fit at this log learning rate (in the units of `y`)
     /// instead of calibrating it.
     pub log_sigma: Option<f64>,
@@ -115,14 +160,16 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
     tau: f64,
     opts: QgamOpts,
 ) -> Result<(FittedGam, QgamCalibration)> {
-    let QgamOpts { version, pilot, log_sigma: fixed } = opts;
+    let QgamOpts { version, pilot, units, log_sigma: fixed } = opts;
     check_tau(tau)?;
     let prep = design.prepare(x)?;
     // The ELF fits below do not impose shape constraints.
     if prep.constraints.is_some() {
         return Err(crate::fit::canonical::shape_constraints_unsupported("ElfLoss"));
     }
-    let pilot = pilot::fit_pilot(pilot, design, &prep, x, y)?;
+    // Every fit, and so every tolerance and Brent's on log σ, sees y / y_scale.
+    let y_scale = units.y_scale(y);
+    let pilot = pilot::fit_pilot(pilot, design, &prep, x, y, y_scale)?;
     let n = y.len();
     let var_hat = pilot.scale;
     let mu_pilot = prep.x_design.dot(&pilot.beta);
@@ -135,8 +182,7 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
     let d = parametric_df(&prep) - intercept + pilot.edf_per_term.sum();
     let mut err = err::err_param(r.view(), d, tau)?;
 
-    // The calibration runs on y / y_scale, where log σ is lower by ln y_scale.
-    let y_scale = crate::fit::quantile::response_scale(y);
+    // On y / y_scale log σ is lower by ln y_scale.
     let ln_scale = y_scale.ln();
     // The pilot moved to the τ-quantile: of a Gaussian (2.0.0) or of the
     // pilot's residuals (1.3.4, R's default `quantile`).

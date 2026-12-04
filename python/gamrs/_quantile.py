@@ -359,6 +359,7 @@ def fit_quantile(
     terms: Optional[Sequence[Any]] = None,
     qgam_version: Optional[str] = None,
     qgam_pilot: Optional[str] = None,
+    qgam_units: Optional[str] = None,
 ) -> Gam:
     """Fit a quantile (ELF) GAM with σ chosen by K-fold pinball CV.
 
@@ -389,6 +390,12 @@ def fit_quantile(
       qgam_pilot: with ``sigma="qgam"``, how the Gaussian pilot chooses its
         smoothing parameters (qgam's ``argGam = list(method=...)``):
         ``"GCV.Cp"`` (default, as ``qgam()``) or ``"REML"``.
+      qgam_units: with ``sigma="qgam"``, the units of ``y`` that mgcv's
+        (not scale-free) tolerances see, which decide where a search on a
+        flat criterion stops: ``"standardized"`` (default; ``y / sd(y)``, so
+        the fit is equivariant in ``y``) or ``"raw"`` (``y`` as given, as
+        qgam sees it: reproduces qgam on this ``y``, and is NOT
+        scale-invariant).
       coverage_calibrate: if True, after the fit shift the intercept so the
         empirical training coverage matches τ (qgam-style coverage
         calibration, ported from mgcv_rust). Cheap post-fit step.
@@ -423,6 +430,8 @@ def fit_quantile(
         raise ValueError("qgam_version applies only with sigma='qgam'")
     if qgam_pilot is not None and sigma != "qgam":
         raise ValueError("qgam_pilot applies only with sigma='qgam'")
+    if qgam_units is not None and sigma != "qgam":
+        raise ValueError("qgam_units applies only with sigma='qgam'")
 
     # Preset resolution mirrors mgcv_rust._quantile.fit_quantile.
     use_shash = False
@@ -458,7 +467,7 @@ def fit_quantile(
     if sigma == "qgam":
         return _fit_quantile_qgam(
             x_2d_contig, y_contig, float(tau), int(k), design, resolved_terms, coverage_calibrate,
-            qgam_version or "2.0.0", qgam_pilot or "GCV.Cp",
+            qgam_version or "2.0.0", qgam_pilot or "GCV.Cp", qgam_units or "standardized",
         )
 
     co_val: Optional[float] = None
@@ -521,6 +530,7 @@ def _fit_quantile_qgam(
     coverage_calibrate: bool,
     version: str,
     pilot: str,
+    units: str,
 ) -> Gam:
     """`fit_quantile(sigma="qgam")`: the native qgam-calibrated ELF fit."""
     if terms is None:
@@ -528,7 +538,7 @@ def _fit_quantile_qgam(
             raise ValueError("sigma='qgam' supports design='cr' or explicit terms")
         terms = [CrTerm(i, k=k) for i in range(x.shape[1])]
     native, info = _gamrs_native.fit_quantile_qgam(
-        x, y, [_term_to_tuple(t) for t in terms], tau, version, pilot
+        x, y, [_term_to_tuple(t) for t in terms], tau, version, pilot, units=units
     )
     g = Gam._wrap_native_fitted(native)
     g.family, g._gamrs_family, g.terms = "quantile", "elf", list(terms)

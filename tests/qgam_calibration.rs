@@ -1,7 +1,7 @@
 //! `fit_quantile_qgam_with` against qgam 2.0.0 and 1.3.4 (`qgam()` with its
 //! default GCV.Cp pilot, and with a REML one) on synthetic fixtures from
-//! scripts/r/gen_qgam_calibration_fixtures.R; the GCV pilot's derivatives
-//! against finite differences.
+//! scripts/r/gen_qgam_calibration_fixtures.R, in both `QgamUnits`; the GCV
+//! pilot's derivatives against finite differences.
 
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use gamrs::design::{Additive, TermSpec};
 use gamrs::fit::qgam::pilot::GaussianGcv;
 use gamrs::traits::ScoreDerivatives;
-use gamrs::{fit_quantile_qgam_with, DesignStrategy, QgamOpts};
+use gamrs::{fit_quantile_qgam_with, DesignStrategy, QgamOpts, QgamUnits};
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -47,12 +47,21 @@ fn problem(fx: &Fixture) -> (Additive, Array2<f64>, Array1<f64>) {
     (Additive { terms }, x, Array1::from_vec(fx.y.clone()))
 }
 
+/// The fixture's fit in both units: the fixtures' y are of order 1, where
+/// qgam's raw-unit stops and the standardised ones agree to these bars.
 fn check(name: &str) {
+    for units in [QgamUnits::Standardized, QgamUnits::Raw] {
+        check_in(name, units);
+    }
+}
+
+fn check_in(name: &str, units: QgamUnits) {
     let fx = load(name);
     let (design, x, y) = problem(&fx);
     let opts = QgamOpts {
         version: fx.qgam_version.parse().unwrap(),
         pilot: fx.pilot.parse().unwrap(),
+        units,
         ..QgamOpts::default()
     };
     let (fit, cal) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).expect("fit");
@@ -65,15 +74,15 @@ fn check(name: &str) {
     let scale = fx.y.iter().map(|v| v.abs()).fold(0.0, f64::max);
     let max_abs = curve.iter().zip(&fx.fitted).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
     eprintln!(
-        "{name}: err {:.6} (qgam {:.6}), log σ {:.5} (qgam {:.5}), curve max |Δ|/max|y| {:.2e}, max rel {max_rel:.2e}",
+        "{name} {units:?}: err {:.6} (qgam {:.6}), log σ {:.5} (qgam {:.5}), curve max |Δ|/max|y| {:.2e}, max rel {max_rel:.2e}",
         cal.err, fx.err, cal.log_sigma, fx.log_sigma, max_abs / scale
     );
     // err: the SHASH fit is solved to convergence where qgam stops BFGS at
     // a relative change of 1.5e-8.
-    assert!((cal.err / fx.err - 1.0).abs() < 1e-4, "err {} vs {}", cal.err, fx.err);
-    assert!((cal.log_sigma - fx.log_sigma).abs() < 1e-3, "log σ {} vs {}", cal.log_sigma, fx.log_sigma);
-    assert!(max_abs / scale < 1e-5, "curve off by {:.2e} of max|y|", max_abs / scale);
-    assert!(fit.converged, "{name}: final fit not converged");
+    assert!((cal.err / fx.err - 1.0).abs() < 1e-4, "{units:?}: err {} vs {}", cal.err, fx.err);
+    assert!((cal.log_sigma - fx.log_sigma).abs() < 1e-3, "{units:?}: log σ {} vs {}", cal.log_sigma, fx.log_sigma);
+    assert!(max_abs / scale < 1e-5, "{units:?}: curve off by {:.2e} of max|y|", max_abs / scale);
+    assert!(fit.converged, "{name} {units:?}: final fit not converged");
 }
 
 macro_rules! fixture_tests {
@@ -93,7 +102,7 @@ fixture_tests! {
     qgam134_2d_skewed_lower_quantile_gcv => "qgam134_2d_skew_n500_q0.2_gcv",
 }
 
-/// Every fit and every tolerance on the path sees `y / sd(y)`, so rescaling
+/// In the default units every fit and tolerance sees `y / sd(y)`, so rescaling
 /// `y` by `c` shifts log σ by exactly `ln c` and scales the curve by `c`, up
 /// to rounding, for both pilots and both releases, even where a search stops
 /// on a flat criterion.
@@ -120,6 +129,34 @@ fn qgam_calibration_is_equivariant_in_y() {
             }
         }
     }
+}
+
+/// Raw units are qgam's: tolerances see `y` as given, so rescaling `y`
+/// moves where the searches stop and the fit is only nearly equivariant.
+/// On `y / sd(y)` they are the default units, so raw on `y / sd(y)`,
+/// rescaled, is the default fit on `y`.
+#[test]
+fn qgam_raw_units_follow_y_as_given() {
+    let fx = load("qgam_2d_skew_n500_q0.2");
+    let (design, x, y) = problem(&fx);
+    let raw = QgamOpts { units: QgamUnits::Raw, ..QgamOpts::default() };
+    let c = 1000.0;
+    let (_, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, raw).unwrap();
+    let (_, cb) = fit_quantile_qgam_with(&design, x.view(), (&y * c).view(), fx.tau, raw).unwrap();
+    let shift = cb.log_sigma - ca.log_sigma - c.ln();
+    eprintln!("raw units, y·{c}: log σ shift − ln c {shift:.1e}");
+    assert!(shift.abs() > 1e-6 && shift.abs() < 1e-2, "log σ shift − ln c {shift:e}");
+
+    let n = y.len() as f64;
+    let mean = y.sum() / n;
+    let sd = (y.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n).sqrt();
+    let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, QgamOpts::default()).unwrap();
+    let (b, cb) = fit_quantile_qgam_with(&design, x.view(), (&y / sd).view(), fx.tau, raw).unwrap();
+    let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
+    let range = pa.iter().map(|v| v.abs()).fold(0.0, f64::max);
+    let off = pa.iter().zip(&pb).map(|(u, v)| (v * sd - u).abs()).fold(0.0, f64::max) / range;
+    let shift = ca.log_sigma - cb.log_sigma - sd.ln();
+    assert!(shift.abs() < 1e-9 && off < 1e-9, "log σ shift {shift:e}, curve off {off:e}");
 }
 
 /// The GCV score's gradient and Hessian against central differences of its
