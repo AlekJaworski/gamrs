@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-04
+
 ### Fixed
 
 - **`Gam(family="Gamma", link="log")` fitted the inverse link.** It warned
