@@ -76,6 +76,13 @@ ArrayLike = Any  # avoid hard dep on pandas/polars typing
 TWEEDIE_P_MIN, TWEEDIE_P_MAX = 1.01, 1.99
 # (native family, number of shape params or None for any) → mgcv `getTheta(TRUE)` from shape_params_.
 # A fixed-p Tweedie has one shape param (log φ) and no θ, as mgcv's Tweedie(p).
+# auto_k grows a smooth only while its edf exceeds this share of k.check's k'
+# (the coefficient count): mgcv reads a low k-index as a too-small basis
+# "especially if the reported edf is close to k'".
+AUTO_K_EDF_FRACTION = 0.8
+# ...and stops growing it once a growth step lifts its k-index by less than this.
+AUTO_K_MIN_INDEX_GAIN = 0.01
+
 THETA_FROM_SHAPE_PARAMS = {
     ("negbin", 1): lambda sp: float(np.exp(sp[0])),
     ("tdist", 2): lambda sp: np.array([3.0 + np.exp(sp[1]), np.exp(sp[0] / 2)]),
@@ -398,9 +405,9 @@ class Gam:
 
     ``auto_k=True`` refits, growing each CR smooth's ``k`` by
     ``knots_increase_ratio`` while mgcv ``k.check``'s k-index of its deviance
-    residuals is below ``1 - k_index_margin`` (up to ``max_k_auto`` and
-    ``auto_k_max_iter`` passes); ``auto_k_trace_`` records k.check's
-    columns. The R GamFitter-style k loop never changes k: it grows a smooth
+    residuals is below ``1 - k_index_margin`` and its edf is above 0.8 of
+    k.check's ``k'`` (up to ``max_k_auto`` and ``auto_k_max_iter`` passes);
+    ``auto_k_trace_`` records k.check's columns. The R GamFitter-style k loop never changes k: it grows a smooth
     when ``edf - 2 > k'``, which cannot hold because a smooth's edf is at
     most its coefficient count ``k'``. ``auto_k=False`` reproduces it.
 
@@ -1075,9 +1082,18 @@ class Gam:
         Per non-frozen CR term j, each iteration:
         1. Compute k.check's k-index of the deviance residuals (see
            `_k_index`, `k_check_residuals`).
-        2. If `k_index < 1 − k_index_margin`, grow
-           `k_j ← ceil(k_j · knots_increase_ratio)`, capped at
-           `min(n_unique(x_j) − k_cap_offset, max_k_auto)`.
+        2. Grow `k_j ← ceil(k_j · knots_increase_ratio)`, capped at
+           `min(n_unique(x_j) − k_cap_offset, max_k_auto)`, when
+           `k_index < 1 − k_index_margin` AND `edf > AUTO_K_EDF_FRACTION · k'`.
+           That is mgcv's reading of k.check (`?k.check`, `?choose.k`): a low
+           index points at k "especially if the reported edf is close to k'";
+           with edf well under k' a larger basis is "unlikely to be very
+           worthwhile". The index alone is not enough: deviance residuals of
+           a count fit have a nonzero mean, which holds the index under 0.95
+           at any k.
+        3. A term whose last growth raised its index by less than
+           `AUTO_K_MIN_INDEX_GAIN` grows no further: the bigger basis did not
+           take up the pattern.
 
         Stops when no term grew, every term hit its cap, or
         `auto_k_max_iter` iterations have run.
@@ -1105,6 +1121,8 @@ class Gam:
         threshold = 1.0 - self.k_index_margin
         self._auto_k_trace = []
         current: list[Term] = list(term_objs)
+        grown_from: dict[int, float] = {}  # term → its index before its last growth
+        stalled: set[int] = set()
         for iteration in range(self.auto_k_max_iter):
             self._single_fit(x_2d, y_arr, current)
             resid = self.k_check_residuals(x_2d, y_arr)
@@ -1124,11 +1142,17 @@ class Gam:
                 k_idx = self._k_index(x_2d[:, col], resid)
                 k_before = t.k
                 term_grew = False
-                if not frozen and k_idx < threshold:
+                if j in grown_from and k_idx - grown_from.pop(j) < AUTO_K_MIN_INDEX_GAIN:
+                    stalled.add(j)
+                under_fitted = (
+                    k_idx < threshold and edf[j] > AUTO_K_EDF_FRACTION * k_prime[j]
+                )
+                if not frozen and j not in stalled and under_fitted:
                     new_k = math.ceil(k_before * self.knots_increase_ratio)
                     capped_k = min(new_k, caps[j])
                     if capped_k > k_before:
                         current[j] = dataclasses.replace(t, k=int(capped_k))
+                        grown_from[j] = k_idx
                         term_grew = True
                         grew = True
                 if not frozen and t.k < caps[j]:

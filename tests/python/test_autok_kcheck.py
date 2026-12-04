@@ -80,3 +80,31 @@ def test_auto_k_trace_reports_k_check_at_gamrs_fit(stem):
     assert list(tr["k_prime"]) == m["k_prime"]
     np.testing.assert_allclose(tr["edf"], m["edf"], rtol=0, atol=1e-5)
     np.testing.assert_allclose(tr["k_index"], m["k_index"], rtol=0, atol=1e-6)
+
+
+@pytest.mark.smoke
+def test_auto_k_leaves_a_low_index_with_low_edf_alone():
+    # Poisson deviance residuals hold k.check's index under 0.95 at any k;
+    # with edf well under k' mgcv reads that as no sign of a small basis.
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0, 1, (3000, 2))
+    mu = np.exp(0.3 + 0.5 * (np.sin(2 * np.pi * x[:, 0]) + 0.5 * np.cos(3 * x[:, 1])))
+    y = rng.poisson(mu).astype(float)
+    g = gamrs.Gam(
+        family="poisson", terms=[gamrs.CrTerm(0, k=10), gamrs.CrTerm(1, k=10)], auto_k=True
+    ).fit(x, y)
+    tr = g.auto_k_trace_
+    assert (tr["k_index"] < 0.95).all() and (tr["edf"] < 0.8 * tr["k_prime"]).all()
+    assert list(g.k_) == [10, 10]
+    assert g._auto_k_iterations == 1
+
+
+@pytest.mark.smoke
+def test_auto_k_grows_a_wiggly_smooth_with_edf_near_k_prime():
+    rng = np.random.default_rng(2)
+    x = rng.uniform(0, 1, 500)
+    y = np.sin(6 * np.pi * x) + 0.5 * np.cos(10 * np.pi * x) + rng.normal(0, 0.5, 500)
+    g = gamrs.Gam(terms=[gamrs.CrTerm(0, k=10)], auto_k=True).fit(x[:, None], y)
+    first = g.auto_k_trace_.iloc[0]
+    assert first["k_index"] < 0.95 and first["edf"] > 0.8 * first["k_prime"]
+    assert g.k_[0] > 10
