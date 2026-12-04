@@ -42,13 +42,11 @@ fn fixture() -> (Array1<f64>, Reference) {
 }
 
 /// Central differences of the value against the gradient, and of the gradient
-/// against the Hessian, at `at`. The Dunn–Smyth series moves its summation
-/// window with p, which leaves steps of ~5e-7 in Σ ∂ls/∂p; a 1e-3 step keeps
-/// them below the tolerance.
+/// against the Hessian, at `at`.
 fn assert_fd<S: ScoreDerivatives>(score: &S, at: &Array1<f64>) {
     let (_, g, h) = score.value_grad_hess(at).unwrap();
     let d = at.len();
-    let eps = 1e-3;
+    let eps = 1e-5;
     for i in 0..d {
         let mut up = at.clone();
         let mut dn = at.clone();

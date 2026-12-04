@@ -32,48 +32,47 @@ pub fn log_gamma(x: f64) -> f64 {
     0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
 }
 
-/// Digamma `ψ(x) = d/dx ln Γ(x)`. Recurrence to push x ≥ 6, then asymptotic.
+/// Digamma `ψ(x) = d/dx ln Γ(x)`. Recurrence to push x ≥ 10, then the
+/// asymptotic series through `x⁻¹⁴` (truncation error < 1e-16). A shorter
+/// series leaves ~1e-10 jumps wherever x crosses an integer below the
+/// threshold, which the Tweedie series turns into steps in `∂log W/∂p`.
 pub fn digamma(mut x: f64) -> f64 {
     let mut result = 0.0;
-    while x < 6.0 {
+    while x < 10.0 {
         result -= 1.0 / x;
         x += 1.0;
     }
     let xinv = 1.0 / x;
-    let xinv2 = xinv * xinv;
-    result += x.ln() - 0.5 * xinv;
-    let mut t = xinv2;
-    result -= t / 12.0;
-    t *= xinv2;
-    result += t / 120.0;
-    t *= xinv2;
-    result -= t / 252.0;
-    t *= xinv2;
-    result += t / 240.0;
-    result
+    let x2 = xinv * xinv;
+    // Σ B₂ₖ/(2k·x²ᵏ), k = 1..7.
+    let series = x2
+        * (1.0 / 12.0
+            - x2 * (1.0 / 120.0
+                - x2 * (1.0 / 252.0
+                    - x2 * (1.0 / 240.0
+                        - x2 * (1.0 / 132.0 - x2 * (691.0 / 32760.0 - x2 / 12.0))))));
+    result + x.ln() - 0.5 * xinv - series
 }
 
-/// Trigamma `ψ'(x) = d²/dx² ln Γ(x)`. Recurrence to push x ≥ 6, then
-/// asymptotic. Ported verbatim from `src/pirls/mod.rs::trigamma` so gamrs
-/// matches v0.x byte-for-byte on the Gamma profile-φ Newton iteration.
+/// Trigamma `ψ'(x) = d²/dx² ln Γ(x)`. Recurrence to push x ≥ 10, then the
+/// asymptotic series through `x⁻¹⁵` (truncation error < 1e-16).
 pub fn trigamma(mut x: f64) -> f64 {
     let mut result = 0.0;
-    while x < 6.0 {
+    while x < 10.0 {
         result += 1.0 / (x * x);
         x += 1.0;
     }
     let xinv = 1.0 / x;
-    let xinv2 = xinv * xinv;
-    result += xinv + 0.5 * xinv2;
-    let mut t = xinv2 * xinv; // 1/x^3
-    result += t / 6.0; // B2 = 1/6
-    t *= xinv2;
-    result -= t / 30.0; // B4 = -1/30
-    t *= xinv2;
-    result += t / 42.0; // B6 = 1/42
-    t *= xinv2;
-    result -= t / 30.0; // B8 = -1/30
-    result
+    let x2 = xinv * xinv;
+    // Σ B₂ₖ/x²ᵏ⁺¹, k = 1..7.
+    let series = x2
+        * xinv
+        * (1.0 / 6.0
+            - x2 * (1.0 / 30.0
+                - x2 * (1.0 / 42.0
+                    - x2 * (1.0 / 30.0
+                        - x2 * (5.0 / 66.0 - x2 * (691.0 / 2730.0 - x2 * 7.0 / 6.0))))));
+    result + xinv + 0.5 * x2 + series
 }
 
 /// Tweedie series: returns `(log_W, ∂log_W/∂ρ, ∂²log_W/∂ρ², ∂log_W/∂p)`
@@ -107,6 +106,17 @@ pub struct TweedieSeries {
 /// [`tweedie_series`] plus `∂²log W/∂ρ∂p` and `∂²log W/∂p²`.
 pub fn tweedie_series_d2(y: &[f64], phi: f64, p: f64) -> TweedieSeries {
     tweedie_series_impl(y, phi, p, true)
+}
+
+/// The series' starting term: `x = y^(2−p)/(φ(2−p))` rounded to the
+/// nearest integer, at least 1, as mgcv's `tweedious`.
+fn series_mode(x: f64) -> i64 {
+    let j = x.floor() as i64;
+    if x - j as f64 > 0.5 || j < 1 {
+        j + 1
+    } else {
+        j
+    }
 }
 
 fn tweedie_series_impl(y: &[f64], phi: f64, p: f64, second: bool) -> TweedieSeries {
@@ -146,7 +156,7 @@ fn tweedie_series_impl(y: &[f64], phi: f64, p: f64, second: bool) -> TweedieSeri
     for &yi in y.iter() {
         if yi > 0.0 {
             let xj = yi.powf(twop) / (phi * twop);
-            let j_max = (xj.floor() as i64).max(1);
+            let j_max = series_mode(xj);
             if j_max > j_max_obs {
                 j_max_obs = j_max;
             }
@@ -210,8 +220,7 @@ fn tweedie_series_impl(y: &[f64], phi: f64, p: f64, second: bool) -> TweedieSeri
         let alogy_i = alpha * logy_i;
         let logy1p2_i = logy_i / onep2;
 
-        let x = yi.powf(twop) / (phi * twop);
-        let j_max = (x.floor() as i64).max(1);
+        let j_max = series_mode(yi.powf(twop) / (phi * twop));
         let wmax_j = j_max as usize;
         let wmax_val = wj0_at(wmax_j) - (j_max as f64) * alogy_i;
         let wmin = wmax_val + log_eps_ln;
@@ -323,8 +332,7 @@ pub fn tweedie_log_w(y: f64, phi: f64, p: f64) -> f64 {
     let logy = y.ln();
     let alogy = alpha * logy;
 
-    let x = y.powf(twop) / (phi * twop);
-    let j_max = (x.floor() as i64).max(1);
+    let j_max = series_mode(y.powf(twop) / (phi * twop));
     let wmax_j = j_max as usize;
     let wmax_val = {
         let jf = j_max as f64;
