@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.23.0rc1] — 2026-12-04
+
 ### Changed
 
 - **`fit_quantile(sigma="qgam")` now fits qgam's default pilot**, mgcv's
