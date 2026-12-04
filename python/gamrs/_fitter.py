@@ -1011,6 +1011,11 @@ class Gam:
         consecutive residuals (after sorting by x) are more similar than
         chance — i.e. leftover structure → basis is too small. See Wood
         (2017) §5.9. Returns 1.0 when Var(r) ≈ 0 (perfect fit).
+
+        k.check divides by mean(r²) rather than Var(r). The two agree for a
+        Gaussian fit, whose residuals sum to zero; deviance residuals of a
+        count or skewed fit do not, and there mean(r²) pulls the index under
+        1 even where the basis is large enough.
         """
         n = int(resid.size)
         if n < 2:
@@ -1022,6 +1027,23 @@ class Gam:
         diffs = np.diff(resid[order])
         return float(np.sum(diffs ** 2) / (2.0 * var_r * (n - 1)))
 
+    def k_check_residuals(self, x_2d: np.ndarray, y_arr: np.ndarray) -> np.ndarray:
+        """The residuals mgcv's `k.check` reads: `residuals.gam`'s default,
+        deviance residuals. ocat and elf have no ported `dev.resids` and
+        keep the link-scale `y − η`."""
+        if self._gamrs_family in ("ocat", "elf"):
+            return y_arr - np.asarray(self._fitted.predict(x_2d), dtype=float)
+        weights = self.sample_weight
+        return np.asarray(_gamrs_native.deviance_residuals(
+            self._gamrs_family,
+            np.ascontiguousarray(y_arr, dtype=float),
+            np.asarray(self._fitted.predict_response(x_2d), dtype=float),
+            weights=None if weights is None else np.asarray(weights, dtype=float),
+            shape_params=list(self._fitted.shape_params),
+            theta=self.negbin_theta,
+            tweedie_p=self.tweedie_p,
+        ))
+
     def _auto_fit_k(
         self,
         x_2d: np.ndarray,
@@ -1032,7 +1054,8 @@ class Gam:
         residuals still show structure along its predictor's axis.
 
         Per non-frozen CR term j, each iteration:
-        1. Compute residual k-index (see `_k_index`).
+        1. Compute the k-index of the deviance residuals (see `_k_index`,
+           `k_check_residuals`).
         2. If `k_index < 1 − k_index_margin`, grow
            `k_j ← ceil(k_j · knots_increase_ratio)`, capped at
            `min(n_unique(x_j) − k_cap_offset, max_k_auto)`.
@@ -1065,8 +1088,7 @@ class Gam:
         current: list[Term] = list(term_objs)
         for iteration in range(self.auto_k_max_iter):
             self._single_fit(x_2d, y_arr, current)
-            fitted = np.asarray(self._fitted.predict(x_2d), dtype=float)
-            resid = y_arr - fitted
+            resid = self.k_check_residuals(x_2d, y_arr)
 
             grew = False
             all_capped = True

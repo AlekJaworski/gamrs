@@ -38,6 +38,7 @@ use crate::family::{
 use crate::fit::{scat_response_scale, FamilyFit, FittedGam, PredictScale};
 
 mod options;
+mod residuals;
 use options::{family_kwargs_passed, reject_no_effect, reject_unused_family_kwargs};
 
 /// The basis dimension of `fit` when none is passed.
@@ -2238,6 +2239,7 @@ fn _gamrs_native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shash_mle, m)?)?;
     m.add_function(wrap_pyfunction!(qgam_err_param, m)?)?;
     m.add_function(wrap_pyfunction!(fit_shash, m)?)?;
+    m.add_function(wrap_pyfunction!(residuals::deviance_residuals, m)?)?;
     m.add_function(wrap_pyfunction!(set_outer_tuning_override, m)?)?;
     m.add_function(wrap_pyfunction!(set_outer_algorithm, m)?)?;
     m.add_function(wrap_pyfunction!(set_blas_threads, m)?)?;

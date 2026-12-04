@@ -7,6 +7,26 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Changed
+
+- **`Gam(auto_k=True)` reads deviance residuals, as mgcv's `k.check` does.**
+  For a non-Gaussian family it computed the k-index from `y − η`, response
+  minus link-scale predictor, which carries the mean curve itself: every
+  binomial smooth grew to `max_k_auto=50`, a linear term included. It now
+  uses the family's deviance residuals, `residuals.gam`'s default, with
+  prior weights; they match mgcv's to 1e-9 at mgcv's fit. On 48 smooths
+  (gaussian, poisson, Gamma(log), binomial, nb, tw; 1–3 smooths, n
+  500–3000, wiggly / smooth / bump / linear), the final k equals the k an R
+  GamFitter-style k loop around `bam(method = "fREML")` + `k.check` ends on
+  for 39 smooths, up from 21 (non-Gaussian: 36 of 40, up from 18); no smooth
+  moved away from the R loop's k. Of the 20 non-Gaussian models, 18 now fit
+  the same means as the R loop (max gap under 0.001% of the R fit's range),
+  up from 9; the worst gap fell from 61% to 30%. One Gamma model, where
+  both versions grow a smooth the R loop keeps at k=10, went from 24.7% to
+  26.8%. **Fitted models change** for non-Gaussian `auto_k` fits;
+  Gaussian fits are unchanged. ocat and elf keep `y − η`. The new native
+  `deviance_residuals` and `Gam.k_check_residuals` expose the residuals.
+
 ## [0.23.0] — 2026-12-04
 
 ### Fixed
