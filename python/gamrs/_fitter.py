@@ -396,6 +396,14 @@ class Gam:
     substitution of ``from mgcv_rust import Gam`` → ``from gamrs import Gam``
     is the intended migration path.
 
+    ``auto_k=True`` refits, growing each CR smooth's ``k`` by
+    ``knots_increase_ratio`` while mgcv ``k.check``'s k-index of its deviance
+    residuals is below ``1 - k_index_margin`` (up to ``max_k_auto`` and
+    ``auto_k_max_iter`` passes); ``auto_k_trace_`` records k.check's
+    columns. The R GamFitter-style k loop never changes k: it grows a smooth
+    when ``edf - 2 > k'``, which cannot hold because a smooth's edf is at
+    most its coefficient count ``k'``. ``auto_k=False`` reproduces it.
+
     ``target``, ``min_points_to_save``, ``max_points_to_save`` and
     ``consider_categorical`` are accepted for R GamFitter-style callers and
     have no effect on the fit (``target`` is kept as a label and saved with
@@ -1002,30 +1010,26 @@ class Gam:
 
     @staticmethod
     def _k_index(x_col: np.ndarray, resid: np.ndarray) -> float:
-        """mgcv's `k.check` statistic: sort residuals by `x_col` and form
+        """mgcv `k.check`'s k-index of a 1-D smooth: order the residuals by
+        `x_col` and form
 
-            k_index = Σ (r_(i+1) − r_(i))² / (2 · Var(r) · (n − 1))
+            k_index = mean((r_(i+1) − r_(i))²) / 2 / mean(r²)
 
-        Under the null (residuals i.i.d. given the smooth) `E[diff²] =
-        2·Var(r)` and the statistic converges to 1. Values below 1 mean
-        consecutive residuals (after sorting by x) are more similar than
-        chance — i.e. leftover structure → basis is too small. See Wood
-        (2017) §5.9. Returns 1.0 when Var(r) ≈ 0 (perfect fit).
-
-        k.check divides by mean(r²) rather than Var(r). The two agree for a
-        Gaussian fit, whose residuals sum to zero; deviance residuals of a
-        count or skewed fit do not, and there mean(r²) pulls the index under
-        1 even where the basis is large enough.
+        It is near 1 when the residuals carry no pattern along x, and below 1
+        when neighbours along x are more alike than chance: the basis is too
+        small. k.check also subsamples 5000 rows at random and reports a
+        shuffle-test p-value; gamrs uses every row and computes no p-value,
+        so the index is deterministic. Returns 1.0 when the residuals are
+        ≈ 0 (perfect fit).
         """
         n = int(resid.size)
         if n < 2:
             return 1.0
-        var_r = float(np.var(resid))
-        if var_r < 1e-12:
+        ms_r = float(np.mean(resid ** 2))
+        if ms_r < 1e-12:
             return 1.0
         order = np.argsort(x_col, kind="stable")
-        diffs = np.diff(resid[order])
-        return float(np.sum(diffs ** 2) / (2.0 * var_r * (n - 1)))
+        return float(np.mean(np.diff(resid[order]) ** 2) / 2.0 / ms_r)
 
     def k_check_residuals(self, x_2d: np.ndarray, y_arr: np.ndarray) -> np.ndarray:
         """The residuals mgcv's `k.check` reads: `residuals.gam`'s default,
@@ -1044,18 +1048,33 @@ class Gam:
             tweedie_p=self.tweedie_p,
         ))
 
+    def k_check_bookkeeping(self, term_objs: list[Term]) -> tuple[list, list]:
+        """k.check's `k'` (the term's coefficient count) and `edf` (the sum
+        of its coefficients' edf) per term; None for a parametric term."""
+        f = self._fitted
+        ranges = iter(f.term_col_ranges())
+        edfs = iter(np.asarray(f.edf_per_term, dtype=float))
+        k_prime: list = []
+        edf: list = []
+        for t in term_objs:
+            start, end = next(ranges)
+            parametric = isinstance(t, ParametricTerm)
+            k_prime.append(None if parametric else int(end - start))
+            edf.append(None if parametric else float(next(edfs)))
+        return k_prime, edf
+
     def _auto_fit_k(
         self,
         x_2d: np.ndarray,
         y_arr: np.ndarray,
         term_objs: list[Term],
     ) -> None:
-        """Iteratively refit, growing `k` for any CR smooth whose
-        residuals still show structure along its predictor's axis.
+        """Iteratively refit, growing `k` for any CR smooth whose mgcv
+        `k.check` index says it is under-fitted.
 
         Per non-frozen CR term j, each iteration:
-        1. Compute the k-index of the deviance residuals (see `_k_index`,
-           `k_check_residuals`).
+        1. Compute k.check's k-index of the deviance residuals (see
+           `_k_index`, `k_check_residuals`).
         2. If `k_index < 1 − k_index_margin`, grow
            `k_j ← ceil(k_j · knots_increase_ratio)`, capped at
            `min(n_unique(x_j) − k_cap_offset, max_k_auto)`.
@@ -1089,6 +1108,7 @@ class Gam:
         for iteration in range(self.auto_k_max_iter):
             self._single_fit(x_2d, y_arr, current)
             resid = self.k_check_residuals(x_2d, y_arr)
+            k_prime, edf = self.k_check_bookkeeping(current)
 
             grew = False
             all_capped = True
@@ -1117,6 +1137,8 @@ class Gam:
                     "iteration": iteration,
                     "predictor": user_name,
                     "k": k_before,
+                    "k_prime": k_prime[j],
+                    "edf": edf[j],
                     "k_index": k_idx,
                     "grew": term_grew,
                 })
@@ -1802,8 +1824,9 @@ class Gam:
         """Per-(iteration, predictor) trace of the auto-k loop.
 
         Returns a pandas DataFrame with columns
-        ``['iteration', 'predictor', 'k', 'k_index', 'grew']`` (one row
-        per term per iteration). Empty when ``auto_k=False`` or no
+        ``['iteration', 'predictor', 'k', 'k_prime', 'edf', 'k_index',
+        'grew']`` (one row per term per iteration); ``k_prime``, ``edf`` and
+        ``k_index`` are mgcv ``k.check``'s columns. Empty when ``auto_k=False`` or no
         CR smooths were grown. Use to diagnose runaway / no-growth
         regimes when tuning ``k_index_margin`` /
         ``knots_increase_ratio`` / ``max_k_auto``.

@@ -1,8 +1,7 @@
-"""Parity tier — auto_k's residuals and k choices against mgcv's k.check.
+"""Parity tier — auto_k's statistic against mgcv's k.check.
 
 Fixtures from ``scripts/r/gen_autok_kcheck_fixtures.R``: 2-D cr k=10 bam fits
-with the deviance residuals k.check reads and the k an R GamFitter-style loop
-ends on.
+with the deviance residuals k.check reads and its k', edf and k-index columns.
 """
 
 from __future__ import annotations
@@ -63,23 +62,21 @@ def test_k_check_residuals_of_fit_match_mgcv(stem):
     np.testing.assert_allclose(r, fx["mgcv"]["deviance_residuals"], rtol=0, atol=1e-5)
 
 
-@pytest.mark.parametrize(
-    "stem",
-    [
-        pytest.param(
-            s,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="nb deviance residuals hold the k-index near 0.93 at any k; "
-                "auto_k's 0.95 threshold has no k.check p-value to discount that",
-            ),
-        )
-        if "nb" in s
-        else s
-        for s in STEMS
-    ],
-)
-def test_auto_k_ends_on_the_r_loop_k(stem):
+@pytest.mark.parametrize("stem", STEMS)
+def test_k_index_at_mgcv_fit_matches_k_check(stem):
+    fx, X, _, _ = fixture_parts(stem)
+    m = fx["mgcv"]
+    r = np.asarray(m["deviance_residuals"])
+    k_index = [gamrs.Gam._k_index(X[:, j], r) for j in range(X.shape[1])]
+    np.testing.assert_allclose(k_index, m["k_index"], rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("stem", STEMS)
+def test_auto_k_trace_reports_k_check_at_gamrs_fit(stem):
     fx, X, y, w = fixture_parts(stem)
-    g = gam(fx["inputs"]["family"], auto_k=True).fit(X, y, sample_weight=w)
-    assert list(g.k_) == fx["mgcv"]["r_loop_k"]
+    m = fx["mgcv"]
+    g = gam(fx["inputs"]["family"], auto_k=True, auto_k_max_iter=1).fit(X, y, sample_weight=w)
+    tr = g.auto_k_trace_
+    assert list(tr["k_prime"]) == m["k_prime"]
+    np.testing.assert_allclose(tr["edf"], m["edf"], rtol=0, atol=1e-5)
+    np.testing.assert_allclose(tr["k_index"], m["k_index"], rtol=0, atol=1e-6)
