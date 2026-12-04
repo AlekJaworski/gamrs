@@ -7,6 +7,23 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Steps in the Tweedie series' p-derivative.** `digamma` and `trigamma`
+  stopped their asymptotic series too early and were off by up to 1.2e-10
+  and 1.9e-10, with a jump each time the argument crossed an integer below 7.
+  Through the Tweedie series' `∂log W/∂p` this left steps of 2e-6 in
+  `Σ ∂log W/∂p` on a 3000-row fit, at p values shared by every row. Both now
+  recur to x ≥ 10 and sum the series through `x⁻¹⁴`/`x⁻¹⁵` (within 1.4e-15 of
+  exact); the largest step falls to 9e-10, the size of the sum's rounding.
+  The series also starts from mgcv's term (the nearest integer to
+  `y^(2−p)/(φ(2−p))`, not its floor). Tweedie `tw()` bam parity against
+  mgcv moves at the 1e-9 level (3000-row 1-D fit: fitted 1.3e-12 → 5.2e-10,
+  scale 2.5e-11 → 4.2e-9, p 9.2e-11 → 1.2e-11; weighted 2-D fit: every gap
+  to ≤ 3e-15). Gamma, negative binomial and scaled-t also use these
+  functions; the 1-D Gamma fit's gap to mgcv goes 1.99e-9 → 1.97e-9 and the
+  negative binomial's is unchanged.
+
 ## [0.24.0] — 2026-12-04
 
 ### Added

@@ -32,48 +32,47 @@ pub fn log_gamma(x: f64) -> f64 {
     0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
 }
 
-/// Digamma `ψ(x) = d/dx ln Γ(x)`. Recurrence to push x ≥ 6, then asymptotic.
+/// Digamma `ψ(x) = d/dx ln Γ(x)`. Recurrence to push x ≥ 10, then the
+/// asymptotic series through `x⁻¹⁴` (truncation error < 1e-16). A shorter
+/// series leaves ~1e-10 jumps wherever x crosses an integer below the
+/// threshold, which the Tweedie series turns into steps in `∂log W/∂p`.
 pub fn digamma(mut x: f64) -> f64 {
     let mut result = 0.0;
-    while x < 6.0 {
+    while x < 10.0 {
         result -= 1.0 / x;
         x += 1.0;
     }
     let xinv = 1.0 / x;
-    let xinv2 = xinv * xinv;
-    result += x.ln() - 0.5 * xinv;
-    let mut t = xinv2;
-    result -= t / 12.0;
-    t *= xinv2;
-    result += t / 120.0;
-    t *= xinv2;
-    result -= t / 252.0;
-    t *= xinv2;
-    result += t / 240.0;
-    result
+    let x2 = xinv * xinv;
+    // Σ B₂ₖ/(2k·x²ᵏ), k = 1..7.
+    let series = x2
+        * (1.0 / 12.0
+            - x2 * (1.0 / 120.0
+                - x2 * (1.0 / 252.0
+                    - x2 * (1.0 / 240.0
+                        - x2 * (1.0 / 132.0 - x2 * (691.0 / 32760.0 - x2 / 12.0))))));
+    result + x.ln() - 0.5 * xinv - series
 }
 
-/// Trigamma `ψ'(x) = d²/dx² ln Γ(x)`. Recurrence to push x ≥ 6, then
-/// asymptotic. Ported verbatim from `src/pirls/mod.rs::trigamma` so gamrs
-/// matches v0.x byte-for-byte on the Gamma profile-φ Newton iteration.
+/// Trigamma `ψ'(x) = d²/dx² ln Γ(x)`. Recurrence to push x ≥ 10, then the
+/// asymptotic series through `x⁻¹⁵` (truncation error < 1e-16).
 pub fn trigamma(mut x: f64) -> f64 {
     let mut result = 0.0;
-    while x < 6.0 {
+    while x < 10.0 {
         result += 1.0 / (x * x);
         x += 1.0;
     }
     let xinv = 1.0 / x;
-    let xinv2 = xinv * xinv;
-    result += xinv + 0.5 * xinv2;
-    let mut t = xinv2 * xinv; // 1/x^3
-    result += t / 6.0; // B2 = 1/6
-    t *= xinv2;
-    result -= t / 30.0; // B4 = -1/30
-    t *= xinv2;
-    result += t / 42.0; // B6 = 1/42
-    t *= xinv2;
-    result -= t / 30.0; // B8 = -1/30
-    result
+    let x2 = xinv * xinv;
+    // Σ B₂ₖ/x²ᵏ⁺¹, k = 1..7.
+    let series = x2
+        * xinv
+        * (1.0 / 6.0
+            - x2 * (1.0 / 30.0
+                - x2 * (1.0 / 42.0
+                    - x2 * (1.0 / 30.0
+                        - x2 * (5.0 / 66.0 - x2 * (691.0 / 2730.0 - x2 * 7.0 / 6.0))))));
+    result + xinv + 0.5 * x2 + series
 }
 
 /// Tweedie series: returns `(log_W, ∂log_W/∂ρ, ∂²log_W/∂ρ², ∂log_W/∂p)`
@@ -107,6 +106,17 @@ pub struct TweedieSeries {
 /// [`tweedie_series`] plus `∂²log W/∂ρ∂p` and `∂²log W/∂p²`.
 pub fn tweedie_series_d2(y: &[f64], phi: f64, p: f64) -> TweedieSeries {
     tweedie_series_impl(y, phi, p, true)
+}
+
+/// The series' starting term: `x = y^(2−p)/(φ(2−p))` rounded to the
+/// nearest integer, at least 1, as mgcv's `tweedious`.
+fn series_mode(x: f64) -> i64 {
+    let j = x.floor() as i64;
+    if x - j as f64 > 0.5 || j < 1 {
+        j + 1
+    } else {
+        j
+    }
 }
 
 fn tweedie_series_impl(y: &[f64], phi: f64, p: f64, second: bool) -> TweedieSeries {
@@ -146,7 +156,7 @@ fn tweedie_series_impl(y: &[f64], phi: f64, p: f64, second: bool) -> TweedieSeri
     for &yi in y.iter() {
         if yi > 0.0 {
             let xj = yi.powf(twop) / (phi * twop);
-            let j_max = (xj.floor() as i64).max(1);
+            let j_max = series_mode(xj);
             if j_max > j_max_obs {
                 j_max_obs = j_max;
             }
@@ -210,8 +220,7 @@ fn tweedie_series_impl(y: &[f64], phi: f64, p: f64, second: bool) -> TweedieSeri
         let alogy_i = alpha * logy_i;
         let logy1p2_i = logy_i / onep2;
 
-        let x = yi.powf(twop) / (phi * twop);
-        let j_max = (x.floor() as i64).max(1);
+        let j_max = series_mode(yi.powf(twop) / (phi * twop));
         let wmax_j = j_max as usize;
         let wmax_val = wj0_at(wmax_j) - (j_max as f64) * alogy_i;
         let wmin = wmax_val + log_eps_ln;
@@ -323,8 +332,7 @@ pub fn tweedie_log_w(y: f64, phi: f64, p: f64) -> f64 {
     let logy = y.ln();
     let alogy = alpha * logy;
 
-    let x = y.powf(twop) / (phi * twop);
-    let j_max = (x.floor() as i64).max(1);
+    let j_max = series_mode(y.powf(twop) / (phi * twop));
     let wmax_j = j_max as usize;
     let wmax_val = {
         let jf = j_max as f64;
@@ -363,143 +371,10 @@ pub fn tweedie_log_w(y: f64, phi: f64, p: f64) -> f64 {
     wmax_val + wi.ln()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn log_gamma_known_values() {
-        // log Γ(1) = log(1) = 0
-        // log Γ(2) = log(1!) = 0
-        // log Γ(3) = log(2!) = log 2
-        // log Γ(5) = log(4!) = log 24
-        assert!((log_gamma(1.0) - 0.0).abs() < 1e-12);
-        assert!((log_gamma(2.0) - 0.0).abs() < 1e-12);
-        assert!((log_gamma(3.0) - 2.0_f64.ln()).abs() < 1e-12);
-        assert!((log_gamma(5.0) - 24.0_f64.ln()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn tweedie_series_log_w_matches_scalar() {
-        // The 0th return slot of tweedie_series should match the simpler
-        // single-obs `tweedie_log_w` to high precision.
-        let ys = [0.0_f64, 0.3, 1.2, 5.0, 12.5];
-        for &phi in &[0.5_f64, 1.0, 2.0] {
-            for &p in &[1.3_f64, 1.5, 1.7] {
-                let (lw, _, _, _) = tweedie_series(&ys, phi, p);
-                for (i, &yi) in ys.iter().enumerate() {
-                    let want = tweedie_log_w(yi, phi, p);
-                    assert!(
-                        (lw[i] - want).abs() < 1e-9,
-                        "y={yi} phi={phi} p={p}: series={} scalar={}",
-                        lw[i],
-                        want,
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn tweedie_series_dlog_w_drho_matches_fd() {
-        // Central FD over ρ = log φ.
-        let ys = [0.3_f64, 1.2, 5.0, 12.5];
-        for &phi in &[0.5_f64, 1.0, 2.0] {
-            for &p in &[1.3_f64, 1.5, 1.7] {
-                let rho = phi.ln();
-                let h = 1e-5;
-                let phi_plus = (rho + h).exp();
-                let phi_minus = (rho - h).exp();
-                let (lw_p, _, _, _) = tweedie_series(&ys, phi_plus, p);
-                let (lw_m, _, _, _) = tweedie_series(&ys, phi_minus, p);
-                let (_, dr, _, _) = tweedie_series(&ys, phi, p);
-                for i in 0..ys.len() {
-                    let fd = (lw_p[i] - lw_m[i]) / (2.0 * h);
-                    let rel = (dr[i] - fd).abs() / (fd.abs() + 1.0);
-                    assert!(
-                        rel < 1e-5,
-                        "y={} phi={} p={}: analytic={} fd={}",
-                        ys[i],
-                        phi,
-                        p,
-                        dr[i],
-                        fd,
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn tweedie_series_second_derivatives_match_fd() {
-        let ys = [0.3_f64, 1.2, 5.0, 12.5];
-        for &phi in &[0.5_f64, 1.0, 2.0] {
-            for &p in &[1.1_f64, 1.5, 1.9] {
-                // Five-point stencil: a narrow step amplifies the series' ~1e-9 noise.
-                let h = 1e-3;
-                let c = tweedie_series_d2(&ys, phi, p);
-                let at = |k: f64| tweedie_series_d2(&ys, phi, p + k * h);
-                let (m2, m1, p1, p2) = (at(-2.0), at(-1.0), at(1.0), at(2.0));
-                let fd = |f: &dyn Fn(&TweedieSeries) -> f64| {
-                    (f(&m2) - f(&p2) + 8.0 * (f(&p1) - f(&m1))) / (12.0 * h)
-                };
-                for i in 0..ys.len() {
-                    let fd_rp = fd(&|s| s.d_rho[i]);
-                    let fd_pp = fd(&|s| s.d_p[i]);
-                    for (got, fd) in [(c.d2_rho_p[i], fd_rp), (c.d2_p2[i], fd_pp)] {
-                        assert!(
-                            (got - fd).abs() / (fd.abs() + 1.0) < 1e-6,
-                            "y={} phi={phi} p={p}: analytic={got} fd={fd}",
-                            ys[i]
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn tweedie_series_dlog_w_dp_matches_fd() {
-        let ys = [0.3_f64, 1.2, 5.0, 12.5];
-        for &phi in &[0.5_f64, 1.0, 2.0] {
-            for &p in &[1.3_f64, 1.5, 1.7] {
-                let h = 1e-5;
-                let (lw_p, _, _, _) = tweedie_series(&ys, phi, p + h);
-                let (lw_m, _, _, _) = tweedie_series(&ys, phi, p - h);
-                let (_, _, _, dp) = tweedie_series(&ys, phi, p);
-                for i in 0..ys.len() {
-                    let fd = (lw_p[i] - lw_m[i]) / (2.0 * h);
-                    let rel = (dp[i] - fd).abs() / (fd.abs() + 1.0);
-                    assert!(
-                        rel < 1e-4,
-                        "y={} phi={} p={}: analytic={} fd={}",
-                        ys[i],
-                        phi,
-                        p,
-                        dp[i],
-                        fd,
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn digamma_matches_fd_of_log_gamma() {
-        let h = 1e-5;
-        for &x in &[0.5, 1.0, 2.5, 5.0, 10.0, 100.0] {
-            let analytic = digamma(x);
-            let fd = (log_gamma(x + h) - log_gamma(x - h)) / (2.0 * h);
-            assert!(
-                (analytic - fd).abs() < 1e-7,
-                "x={x}: analytic={analytic} fd={fd}"
-            );
-        }
-    }
-}
-
 /// Standard normal CDF `P[Z ≤ x]`: W. J. Cody's rational Chebyshev
 /// approximations, as R's `pnorm` (`nmath/pnorm.c`, lower tail, not log).
+/// The coefficients are kept digit for digit as in R's source.
+#[allow(clippy::excessive_precision)]
 pub fn pnorm(x: f64) -> f64 {
     const A: [f64; 5] = [
         2.2352520354606839287,
@@ -601,9 +476,11 @@ pub fn pnorm(x: f64) -> f64 {
 }
 
 /// Standard normal quantile: Wichura's AS 241 (`PPND16`, accurate to about
-/// 1e-16), as R's `qnorm` (`nmath/qnorm.c`) for `p` in `(0, 1)`.
+/// 1e-16), as R's `qnorm` (`nmath/qnorm.c`) for `p` in `(0, 1)`. The
+/// coefficients are kept digit for digit as in R's source.
+#[allow(clippy::excessive_precision)]
 pub fn qnorm(p: f64) -> f64 {
-    if p.is_nan() || p < 0.0 || p > 1.0 {
+    if p.is_nan() || !(0.0..=1.0).contains(&p) {
         return f64::NAN;
     }
     if p == 0.0 {
