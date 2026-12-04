@@ -9,6 +9,12 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ### Fixed
 
+- **`Gam(family="Gamma", link="log")` fitted the inverse link.** It warned
+  and replaced the link with Gamma's default (inverse). It now fits the log
+  link, the same as `family="gamma"`, matching mgcv's
+  `bam(family = Gamma(link = "log"), method = "fREML")` to 5e-13%; saved
+  models reload with it. `family="gamma", link="inverse"` likewise fits the
+  inverse link. Other non-default links raise.
 - **`Gam(family="quantile", tau=0.9)` fits the 0.9 quantile.** `tau` used to
   land in the unrecognised-keyword bin, with a generic warning, and the fit
   was the median.

@@ -16,7 +16,7 @@ from typing import Any, Iterable, Optional, Sequence, Union
 import numpy as np
 
 from . import _gamrs_native
-from ._coerce import FAMILY_TO_GAMRS, to_1d_array, to_2d_with_columns
+from ._coerce import FAMILY_TO_GAMRS, OTHER_LINKS, gamrs_family_for, to_1d_array, to_2d_with_columns
 from ._low_level import (
     CrTerm,
     CrStableTerm,
@@ -510,13 +510,14 @@ class Gam:
         self.method = method
         self.select = bool(select)
         self.family = family
-        gamrs_family, canonical_link = FAMILY_TO_GAMRS[family]
-        self._gamrs_family = gamrs_family
-        self.link = link if link is not None else canonical_link
-        if self.link != canonical_link:
+        gamrs_family = gamrs_family_for(family, link)
+        if gamrs_family is None:
+            supported = [FAMILY_TO_GAMRS[family][1]] + [l for (f, l) in OTHER_LINKS if f == family]
             reject_no_effect(
-                ["link"], f"gamrs fits family={family!r} with its canonical link {canonical_link!r}"
+                ["link"], f"gamrs fits family={family!r} with link {' or '.join(map(repr, supported))}"
             )
+        self._gamrs_family = gamrs_family
+        self.link = link if link is not None else FAMILY_TO_GAMRS[family][1]
 
         # df validation for tdist. mgcv scat() uses min.df=3 and the shape
         # transform θ₁ = log(ν − 3), so df must exceed 3.

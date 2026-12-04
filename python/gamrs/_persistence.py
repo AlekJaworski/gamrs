@@ -106,6 +106,8 @@ def load_gam(cls: type, path: Union[str, "os.PathLike[str]"]) -> "Gam":
     gam.term_by_mapping = meta.get("term_by_mapping", {})
     gam.predictor_basis_map = meta.get("predictor_basis_map", {})
     # Lazy import to avoid a circular load.
-    from ._coerce import FAMILY_TO_GAMRS
-    gam._gamrs_family = FAMILY_TO_GAMRS.get(gam.family, (gam.family, gam.link))[0]
+    from ._coerce import FAMILY_TO_GAMRS, gamrs_family_for
+    gam._gamrs_family = (
+        gamrs_family_for(gam.family, gam.link) if gam.family in FAMILY_TO_GAMRS else gam.family
+    ) or FAMILY_TO_GAMRS[gam.family][0]
     return gam

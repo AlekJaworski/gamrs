@@ -277,3 +277,20 @@ def test_cv_sigma_search_surfaces_a_bad_design():
     x, y = data()
     with pytest.raises(ValueError, match="design"):
         gamrs.tune_quantile_sigma(x, y, 0.5, design="parametric", K_folds=2)
+
+
+def test_gamma_log_link_is_honoured(tmp_path):
+    # mgcv's Gamma(link="log") is gamrs's log-link Gamma: same fit as family="gamma",
+    # not the inverse-link one, and it survives save/load.
+    x, y = data()
+    yp = np.exp(0.3 + y)
+    log_g = gamrs.Gam(family="Gamma", link="log").fit(x, yp)
+    alias = gamrs.Gam(family="gamma").fit(x, yp)
+    inv = gamrs.Gam(family="Gamma").fit(x, yp)
+    np.testing.assert_allclose(log_g.predict(x), alias.predict(x), rtol=1e-12)
+    assert np.max(np.abs(log_g.predict(x) - inv.predict(x))) > 1e-6
+    path = tmp_path / "g.gam"
+    log_g.save(path)
+    np.testing.assert_allclose(gamrs.Gam.load(path).predict(x), log_g.predict(x), rtol=1e-12)
+    with raises_about("link"):
+        gamrs.Gam(family="Gamma", link="identity")

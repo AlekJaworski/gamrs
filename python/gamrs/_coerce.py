@@ -42,6 +42,23 @@ FAMILY_TO_GAMRS: dict[str, tuple[str, str]] = {
 }
 
 
+# Links other than the default that gamrs fits natively: (family, link) →
+# the gamrs family that uses that link. mgcv's `Gamma(link="log")` is gamrs's
+# log-link Gamma, and `gamma` with the inverse link is mgcv's default Gamma.
+OTHER_LINKS: dict[tuple[str, str], str] = {
+    ("Gamma", "log"): "gamma",
+    ("gamma", "inverse"): "Gamma",
+}
+
+
+def gamrs_family_for(family: str, link: Optional[str]) -> Optional[str]:
+    """The gamrs family that fits `family` with `link` (None: the default
+    link), or None when gamrs has no such combination."""
+    default_family, default_link = FAMILY_TO_GAMRS[family]
+    if link is None or link == default_link:
+        return default_family
+    return OTHER_LINKS.get((family, link))
+
 def to_1d_array(y: Any, *, name: str) -> np.ndarray:
     """Coerce ``y`` to a 1-D ``float64`` contiguous ``ndarray``."""
     if hasattr(y, "to_numpy"):
