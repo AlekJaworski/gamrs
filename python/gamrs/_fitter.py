@@ -403,8 +403,9 @@ class Gam:
     ``tweedie_p`` on a gaussian fit, ``design`` next to ``terms=`` or a
     non-canonical ``link``, raises ``ValueError``.
 
-    ``family="quantile"`` fits the ``tau`` quantile (default 0.5). Quantile
-    fits do not take ``sample_weight`` yet."""
+    ``family="quantile"`` fits the ``tau`` quantile (default 0.5).
+    ``sample_weight`` multiplies each row's ELF loss there, as mgcv's
+    ``gam(..., family = elf(...), weights = w)``."""
 
     # ---- Class constants matching v0.x ------------------------------- #
     INTERCEPT = "__constant__"

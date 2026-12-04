@@ -98,6 +98,10 @@ impl<S: LinearSolver> GaussianClosedFormInner<S> {
 impl<S: LinearSolver> InnerSolver for GaussianClosedFormInner<S> {
     type Fit = GaussianInnerFit<S>;
 
+    fn prior_weights(&self) -> Option<&Array1<f64>> {
+        self.weights.as_ref()
+    }
+
     fn fit(&self, rho: &Array1<f64>) -> Result<Self::Fit> {
         debug_assert_eq!(
             rho.len(),

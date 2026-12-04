@@ -32,6 +32,8 @@ use super::QgamVersion;
 pub(crate) struct CalFastLoss<'a> {
     pub prep: &'a PreparedDesign,
     pub y_std: Array1<f64>,
+    /// Prior weights: on the ELF fits and the scores, as qgam's `gam()` calls.
+    pub prior_weights: Option<Array1<f64>>,
     pub tau: f64,
     /// The ELF loss smoothness `co`.
     pub co: f64,
@@ -54,6 +56,10 @@ impl CalFastLoss<'_> {
         }
     }
 
+    fn prior_weight(&self, i: usize) -> f64 {
+        self.prior_weights.as_ref().map_or(1.0, |w| w[i])
+    }
+
     /// The end of the current range's evaluation nearest `log_sigma`, if any.
     fn nearest_end(&self, log_sigma: f64) -> Option<ElfStart> {
         let evals = self.evaluations.borrow();
@@ -68,7 +74,8 @@ impl CalFastLoss<'_> {
 
     /// A cold start at `log_sigma`, as `gam()` without `in.out` makes it:
     /// `beta0`, and mgcv's `initial.spg` smoothing parameters, `initial.sp`
-    /// on `√w·X` with `w` the ELF working weight `s(1−s)/(λσ)` at `mustart`.
+    /// on `√w·X` with `w` the ELF working weight `wtᵢ·s(1−s)/(λσ)` at
+    /// `mustart`, `wtᵢ` the prior weight.
     /// qgam 2.0.0 passes `mustart = X·beta0`; 1.3.4 passes only the
     /// coefficients, so `mustart` is `elf`'s own, the τ-quantile of `y`.
     pub fn cold_start(&self, log_sigma: f64) -> ElfStart {
@@ -81,7 +88,7 @@ impl CalFastLoss<'_> {
         };
         let w = Array1::from_shape_fn(mu.len(), |i| {
             let s = 1.0 / (1.0 + (-(self.y_std[i] - mu[i]) / loss.lambda).exp());
-            s * (1.0 - s) / (loss.lambda * loss.sigma)
+            self.prior_weight(i) * s * (1.0 - s) / (loss.lambda * loss.sigma)
         });
         let rho = MgcvInit { weights: Some(w) }.init(
             self.y_std.view(),
@@ -99,7 +106,8 @@ impl CalFastLoss<'_> {
     /// see the REML of `y_std`, as mgcv's would given that data.
     fn fit_from<S: LinearSolver>(&self, log_sigma: f64, start: ElfStart) -> Result<ElfReml<S>> {
         let outer = MgcvNewton::default();
-        elf_reml::<S, _>(self.prep, self.y_std.view(), None, self.loss(log_sigma), start, &outer)
+        let w = self.prior_weights.as_ref().map(|w| w.view());
+        elf_reml::<S, _>(self.prep, self.y_std.view(), w, self.loss(log_sigma), start, &outer)
     }
 
     /// The ELF REML fit at `log_sigma`, started where qgam's `.brent`
@@ -142,7 +150,8 @@ impl ScoreDerivatives for CalFastLoss<'_> {
         let log_sigma = theta[0];
         let reml = self.fit::<crate::inner::CholeskySolver>(log_sigma)?;
         let loss = self.loss(log_sigma);
-        let value = sandwich_loss(self.prep, self.y_std.view(), &loss, &reml, self.version)?;
+        let w = self.prior_weights.as_ref().map(|w| w.view());
+        let value = sandwich_loss(self.prep, self.y_std.view(), w, &loss, &reml, self.version)?;
         let end = ElfStart {
             rho: reml.outer.theta.clone(),
             beta: reml.fit.beta.clone(),
@@ -172,9 +181,13 @@ fn no_derivatives() -> GamrsError {
 }
 
 /// qgam's `.sandwichLoss` with the `.biasedCov` mixture, at one ELF fit.
+/// Prior weights enter as qgam's `.llkGrads` takes them, in the scores (and
+/// the fit's working weights); every mean and covariance is still over all
+/// `n` rows, zero weights included, and the design moments are unweighted.
 fn sandwich_loss<S: LinearSolver>(
     prep: &PreparedDesign,
     y: ndarray::ArrayView1<f64>,
+    prior_weights: Option<ndarray::ArrayView1<f64>>,
     loss: &ElfLoss,
     reml: &ElfReml<S>,
     version: QgamVersion,
@@ -190,10 +203,10 @@ fn sandwich_loss<S: LinearSolver>(
     let var_post = row_quadratic(x, fit.a_inv_ref());
 
     // Score of each observation's log-likelihood wrt η (identity link):
-    // (F(y; μ, co) − 1 + τ)/σ with F the logistic CDF.
+    // wtᵢ·(F(y; μ, co) − 1 + τ)/σ with F the logistic CDF.
     let l1: Array1<f64> = Array1::from_shape_fn(n, |i| {
         let s = 1.0 / (1.0 + (-(y[i] - fit.mu[i]) / loss.lambda).exp());
-        (s - 1.0 + loss.tau) / loss.sigma
+        prior_weights.map_or(1.0, |w| w[i]) * (s - 1.0 + loss.tau) / loss.sigma
     });
 
     // cov(l1ᵢ·xᵢ) two ways: empirically, and assuming l1 independent of x;

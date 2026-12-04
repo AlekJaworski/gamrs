@@ -55,13 +55,14 @@ pub(crate) struct Pilot {
 /// The pilot is fitted on `y / y_scale` ([`QgamUnits`](super::QgamUnits)),
 /// the units mgcv's absolute and score-relative tolerances see, and with them
 /// where a search on a flat criterion stops; its coefficients and scale are
-/// then put back in the units of `y`.
+/// then put back in the units of `y`. Prior weights weight it as `gam()`'s.
 pub(crate) fn fit_pilot<D: DesignStrategy>(
     method: QgamPilot,
     design: &D,
     prep: &PreparedDesign,
     x: ArrayView2<f64>,
     y: ArrayView1<f64>,
+    prior_weights: Option<ArrayView1<f64>>,
     y_scale: f64,
 ) -> Result<Pilot> {
     let y_std = y.mapv(|v| v / y_scale);
@@ -71,11 +72,11 @@ pub(crate) fn fit_pilot<D: DesignStrategy>(
         QgamPilot::Reml => {
             let outer = MgcvNewton::default();
             let f = crate::fit::fit_identifiable(design.prepare(x)?, None, |p| {
-                fit_gaussian_from_prep_with::<CholeskySolver, _>(p, x, y_std.view(), None, Some(&outer))
+                fit_gaussian_from_prep_with::<CholeskySolver, _>(p, x, y_std.view(), prior_weights, Some(&outer))
             })?;
             Pilot { beta: f.beta, scale: f.scale, edf_per_term: f.edf_per_term }
         }
-        QgamPilot::Gcv => gcv_pilot(prep, y_std.view())?,
+        QgamPilot::Gcv => gcv_pilot(prep, y_std.view(), prior_weights)?,
     };
     Ok(Pilot {
         beta: std.beta * y_scale,
@@ -85,9 +86,14 @@ pub(crate) fn fit_pilot<D: DesignStrategy>(
 }
 
 /// The GCV fit, with mgcv's `magic` search.
-fn gcv_pilot<'a>(prep: &'a PreparedDesign, y: ArrayView1<'a, f64>) -> Result<Pilot> {
-    let score = GaussianGcv::new(&prep.x_design, y, &prep.s_list);
-    let rho0 = MgcvInit { weights: None }.init(y, &prep.x_design, &prep.s_list);
+fn gcv_pilot<'a>(
+    prep: &'a PreparedDesign,
+    y: ArrayView1<'a, f64>,
+    prior_weights: Option<ArrayView1<f64>>,
+) -> Result<Pilot> {
+    let score = GaussianGcv::weighted(&prep.x_design, y, prior_weights, &prep.s_list);
+    let weights = prior_weights.map(|w| w.to_owned());
+    let rho0 = MgcvInit { weights }.init(y, &prep.x_design, &prep.s_list);
     let outer = Magic::default().minimize(&score, rho0)?;
     let at = score.solve(&outer.theta)?;
     let groups = shared_coef_groups(&prep.s_list, &vec![0; prep.s_list.len()]);
@@ -103,10 +109,13 @@ fn gcv_pilot<'a>(prep: &'a PreparedDesign, y: ArrayView1<'a, f64>) -> Result<Pil
 
 /// mgcv's GCV score of a Gaussian identity fit, `V(ρ) = n·D/(n − τ)²` with
 /// `D = ‖y − Xβ̂‖²`, `τ = tr(A⁻¹X'X)`, `A = X'X + Σⱼ e^{ρⱼ}Sⱼ`
-/// (`gam.fit3`'s `GCV`, `GCV1`, `GCV2` with `gamma = 1`).
+/// (`gam.fit3`'s `GCV`, `GCV1`, `GCV2` with `gamma = 1`). Under prior
+/// weights `W`, as `gam.fit`'s call to `magic`: `D = Σ wᵢ(yᵢ − xᵢ'β̂)²`,
+/// `X'X` becomes `X'WX`, and `n` counts only the rows of non-zero weight.
 pub struct GaussianGcv<'a> {
     x: &'a Array2<f64>,
     y: ArrayView1<'a, f64>,
+    w: Option<Array1<f64>>,
     xtx: Array2<f64>,
     xty: Array1<f64>,
     s_list: &'a [Array2<f64>],
@@ -133,14 +142,23 @@ impl GcvAt {
 
 impl<'a> GaussianGcv<'a> {
     pub fn new(x: &'a Array2<f64>, y: ArrayView1<'a, f64>, s_list: &'a [Array2<f64>]) -> Self {
-        Self {
-            xtx: x.t().dot(x),
-            xty: x.t().dot(&y),
-            x,
-            y,
-            s_list,
-            n: y.len() as f64,
-        }
+        Self::weighted(x, y, None, s_list)
+    }
+
+    pub fn weighted(
+        x: &'a Array2<f64>,
+        y: ArrayView1<'a, f64>,
+        w: Option<ArrayView1<f64>>,
+        s_list: &'a [Array2<f64>],
+    ) -> Self {
+        let (xtx, xty, n) = match w {
+            Some(w) => {
+                let wx = x * &w.insert_axis(ndarray::Axis(1));
+                (wx.t().dot(x), wx.t().dot(&y), w.iter().filter(|&&v| v != 0.0).count())
+            }
+            None => (x.t().dot(x), x.t().dot(&y), y.len()),
+        };
+        Self { x, y, w: w.map(|w| w.to_owned()), xtx, xty, s_list, n: n as f64 }
     }
 
     fn solve(&self, rho: &Array1<f64>) -> Result<GcvAt> {
@@ -155,7 +173,10 @@ impl<'a> GaussianGcv<'a> {
             .map_err(|e| GamrsError::SingularSystem(format!("GCV pilot: X'X + S not positive definite ({e})")))?;
         let beta = b.dot(&self.xty);
         let r = &self.y - &self.x.dot(&beta);
-        let dev = r.dot(&r);
+        let dev = match &self.w {
+            Some(w) => (&r * w).dot(&r),
+            None => r.dot(&r),
+        };
         let tau = (&b * &self.xtx).sum();
         Ok(GcvAt { beta, dev, tau, b, s_lam })
     }
@@ -175,7 +196,7 @@ impl<'a> GaussianGcv<'a> {
         if order == 0 {
             return Ok((value, grad, hess));
         }
-        // Mⱼ = A⁻¹λⱼSⱼ, bⱼ = Mⱼβ̂ = −∂β̂/∂ρⱼ, G = A⁻¹X'X; X'(y − Xβ̂) = Sβ̂.
+        // Mⱼ = A⁻¹λⱼSⱼ, bⱼ = Mⱼβ̂ = −∂β̂/∂ρⱼ, G = A⁻¹X'WX; X'W(y − Xβ̂) = Sβ̂.
         let mm: Vec<Array2<f64>> = at.s_lam.iter().map(|s| at.b.dot(s)).collect();
         let bj: Vec<Array1<f64>> = mm.iter().map(|mj| mj.dot(&at.beta)).collect();
         let s_beta = at.s_lam.iter().fold(Array1::zeros(at.beta.len()), |acc, s| acc + s.dot(&at.beta));

@@ -1,8 +1,8 @@
 """Smoke tier — options that would have no effect in a call are refused.
 
 Each one raises ValueError; a default never does, and neither do the R
-GamFitter-style compatibility options. Weighted quantile fits are refused, and
-``Gam(family="quantile", tau=)`` fits that τ.
+GamFitter-style compatibility options. ``Gam(family="quantile", tau=)`` fits
+that τ (weighted quantile fits: test_quantile_weighted.py).
 """
 
 from __future__ import annotations
@@ -236,20 +236,6 @@ def test_gamfitter_compatibility_options_do_not_raise():
 
 
 # ------------------------------------------------------ quantile fits -- #
-
-
-def test_weighted_quantile_fits_are_refused():
-    x, y = data()
-    w = np.linspace(0.5, 2.0, y.size)
-    msg = "weighted quantile .* not supported yet"
-    with pytest.raises(ValueError, match=msg):
-        gamrs.Gam(family="quantile").fit(x, y, sample_weight=w)
-    with pytest.raises(ValueError, match=msg):
-        gamrs.Gam(family="elf", terms=[CrTerm(0, k=8)], select=True).fit(x, y, sample_weight=w)
-    with pytest.raises(ValueError, match=msg):
-        gamrs.GAM("elf").fit(x, y, weights=w)
-    with pytest.raises(ValueError, match=msg):
-        gamrs.fit_additive("quantile", x, y, [CrTerm(0, k=8)], weights=w)
 
 
 @pytest.mark.parametrize("tau", [0.1, 0.9])

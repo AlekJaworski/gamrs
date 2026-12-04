@@ -86,9 +86,13 @@ pub(crate) fn fit_gaussian_from_prep_with<S: LinearSolver, O: OuterSolver>(
         bsb_total += lambda_hat[j] * bsb_j;
     }
     let dp = final_fit.rss + bsb_total;
-    let n_minus_mp = (n as f64) - (prep.mp as f64);
+    // The criterion counts the rows of non-zero weight (`n⁺`), so σ̂² =
+    // Dp/(n⁺ − Mp) = RSS/(n⁺ − edf) at its optimum; mgcv reports
+    // RSS/(n − edf) over all rows, zero weights included.
+    let n_rows = crate::score::profile::informative_rows(n, weights);
+    let n_minus_mp = n_rows - (prep.mp as f64);
     let scale = if n_minus_mp > 0.0 {
-        dp / n_minus_mp
+        dp / n_minus_mp * ((n_rows - edf) / (n as f64 - edf))
     } else {
         f64::NAN
     };
@@ -183,7 +187,8 @@ pub(super) fn gaussian_reml<S: LinearSolver, O: OuterSolver>(
         } / n as f64;
         let outer_solver = NewtonWithHalving::new(tuning.to_newton_opts());
         if null_scale > 0.0 && n > mp {
-            let joint = JointScaleScore::new(&score, n, mp);
+            let n_rows = crate::score::profile::informative_rows(n, weights) as usize;
+            let joint = JointScaleScore::new(&score, n_rows, mp);
             let mut theta0 = Array1::<f64>::zeros(n_terms + 1);
             theta0.slice_mut(s![..n_terms]).assign(&rho0);
             theta0[n_terms] = (null_scale / 10.0).ln();

@@ -7,6 +7,50 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Added
+
+- **Weighted quantile (ELF) fits.** Prior weights on `Gam.fit(sample_weight=)`,
+  `GAM.fit(weights=)`, `fit_additive(weights=)`, the native fits,
+  `fit_quantile(weights=)` and `tune_quantile_sigma(weights=)` (and Rust
+  callers of the ELF driver and `ArmijoElfInner`) are honoured instead of
+  refused. Each weight multiplies its row's ELF loss, as in
+  `gam(..., family = elf(qu, co, theta), weights = w)`: deviance, working
+  weights, their η-derivatives (including the exact log|A| Hessian) and the
+  saturated likelihood. They are not normalised, as in mgcv: scaling every
+  weight by `c` is the fit at σ/c. At a fixed (σ, co) the fitted quantile
+  matches mgcv to 7e-8 (1-D) and 5e-11 (2-D) of the curve's range, with five
+  and three zero weights. The CV σ search fits each fold with its weights and
+  scores the weighted held-out pinball loss. Weights must be finite and
+  ≥ 0, not all zero. `coverage_calibrate` and the presets, whose coverage
+  shift and SHASH σ are unweighted, raise with weights.
+- **`fit_quantile(sigma="qgam", weights=)`** and
+  `gamrs::fit_quantile_qgam_weighted` reproduce `qgam(..., argGam =
+  list(weights = w))`, 2.0.0 and 1.3.4, both pilots. qgam applies the weights
+  only in part, and so does gamrs: the Gaussian pilot, the ELF fits and the
+  calibration's per-row scores are weighted, while `err` (an unweighted SHASH
+  fit to every pilot residual, zero-weight rows included, with that count as
+  its sample size), the calibration's design moments `E(xx')`, `E(x)E(x)'` and
+  1.3.4's starting residual quantile are not. Against qgam on two synthetic
+  cases with zeros among the weights (raw units, 8 fixtures): log σ within
+  2e-5, the curve within 3.4e-6 of max|y| (≤ 6e-8 on six of the eight), `err`
+  within 2.4e-4 relative — the largest gap, on one GCV case, is qgam's BFGS
+  stopping early on a flat SHASH likelihood; against qgam's own `err` with
+  that fit converged it is within 4e-6 (2e-8 on the other six). The default
+  `qgam_units="standardized"` divides `y` by its weighted sd and stays exactly
+  equivariant in `y` (log σ shift within 2e-11 of ln c, curve within 3e-12).
+  All-one weights reproduce the unweighted fits (the ELF fit bit for bit; the
+  qgam calibration to 3e-13 in log σ).
+
+### Fixed
+
+- **Gaussian REML fits with zero prior weights** counted the zero-weight rows
+  in `n − Mp` and in the saturated likelihood, so their smoothing parameters
+  differed from mgcv's (log λ 3.524 vs 3.536 on a 400-row case with five
+  zeros). The criterion now drops them, as mgcv does, and the reported scale
+  is mgcv's `RSS/(n − edf)` over all rows: edf, log λ and scale match mgcv
+  1.9.4 to its printed 7 digits. Fits without zero weights are unchanged; a
+  weighted Gaussian fit's REML value now includes mgcv's `½Σ log wᵢ`.
+
 ## [0.23.0] — 2026-12-04
 
 ### Fixed

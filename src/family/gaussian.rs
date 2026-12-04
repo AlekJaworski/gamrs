@@ -31,6 +31,17 @@ impl Loss for Gaussian {
         let two_pi = 2.0 * std::f64::consts::PI;
         -0.5 * (two_pi * scale).ln()
     }
+
+    /// mgcv's `gaussian()$ls`: row `i` at scale `φ/wᵢ`, zero-weight rows
+    /// dropped. Weighting the unit-weight value by `wᵢ` instead would count
+    /// `Σwᵢ` observations in the criterion's `log φ` term, not the rows.
+    fn weighted_saturated_log_lik(&self, y: f64, w: f64, scale: f64) -> f64 {
+        if w > 0.0 {
+            self.saturated_log_lik(y, scale / w)
+        } else {
+            0.0
+        }
+    }
     // `d_loss_dmu` / `d2_loss_dmu` use the trait defaults (Gaussian).
     // `fixed_dispersion` returns `None` (σ² is profiled).
 }

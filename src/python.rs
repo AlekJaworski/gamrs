@@ -1977,10 +1977,13 @@ fn qgam_err_param(r: PyReadonlyArray1<'_, f64>, d: f64, tau: f64) -> PyResult<f6
 /// the qgam release, "2.0.0" or "1.3.4"; `pilot` the Gaussian pilot's
 /// method, "GCV.Cp" or "REML"; `units` the units of y mgcv's tolerances see,
 /// "standardized" (scale-invariant) or "raw" (y as given, as qgam: not
-/// scale-invariant); `log_sigma` fixes qgam's `lsig` instead of calibrating it. Returns the fit and the calibration:
+/// scale-invariant); `log_sigma` fixes qgam's `lsig` instead of calibrating it;
+/// `weights` are prior weights, as qgam's `argGam = list(weights = w)` (see
+/// `gamrs::fit_quantile_qgam_weighted`). Returns the fit and the calibration:
 /// `{log_sigma, err, co, evaluations: [(log σ, loss)]}`.
 #[pyfunction]
-#[pyo3(signature = (x, y, terms, tau, version="2.0.0", pilot="GCV.Cp", log_sigma=None, units="standardized"))]
+#[pyo3(signature = (x, y, terms, tau, version="2.0.0", pilot="GCV.Cp", log_sigma=None, units="standardized", weights=None))]
+#[allow(clippy::too_many_arguments)]
 fn fit_quantile_qgam<'py>(
     py: Python<'py>,
     x: PyReadonlyArray2<'py, f64>,
@@ -1991,6 +1994,7 @@ fn fit_quantile_qgam<'py>(
     pilot: &str,
     log_sigma: Option<f64>,
     units: &str,
+    weights: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<(PyFittedGam, Bound<'py, pyo3::types::PyDict>)> {
     let opts = crate::fit::QgamOpts {
         version: version.parse().map_err(map_err)?,
@@ -2000,12 +2004,14 @@ fn fit_quantile_qgam<'py>(
     };
     let x_owned: Array2<f64> = x.as_array().to_owned();
     let y_owned: Array1<f64> = y.as_array().to_owned();
+    let w_owned: Option<Array1<f64>> = weights.map(|w| w.as_array().to_owned());
     let design = Additive {
         terms: build_term_specs(&terms)?,
     };
     let (fit, cal) = py
         .detach(move || {
-            crate::fit::fit_quantile_qgam_with(&design, x_owned.view(), y_owned.view(), tau, opts)
+            let w = w_owned.as_ref().map(|w| w.view());
+            crate::fit::fit_quantile_qgam_weighted(&design, x_owned.view(), y_owned.view(), w, tau, opts)
         })
         .map_err(map_err)?;
     let info = pyo3::types::PyDict::new(py);

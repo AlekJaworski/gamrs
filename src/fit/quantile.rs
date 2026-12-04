@@ -25,6 +25,7 @@ use super::{compute_edf, compute_edf_per_term, compute_vcov, FittedGam, LinkKind
 fn qgam_warm_start(
     prep: &PreparedDesign,
     y: ArrayView1<f64>,
+    prior_weights: Option<ArrayView1<f64>>,
     tau: f64,
 ) -> Result<(Array1<f64>, f64)> {
     use crate::inner::{chol_back_solve, chol_forward_solve};
@@ -33,8 +34,13 @@ fn qgam_warm_start(
     let n = y.len();
     let p = prep.x_design.ncols();
 
-    // 1) Solve unpenalised-loss Gaussian at λ_pen = 1 (default outer start).
-    let xtx: Array2<f64> = prep.x_design.t().dot(&*prep.x_design);
+    // 1) Solve the (prior-weighted) Gaussian at λ_pen = 1 (default outer start).
+    let wx: Option<Array2<f64>> =
+        prior_weights.map(|w| &*prep.x_design * &w.view().insert_axis(ndarray::Axis(1)));
+    let xtx: Array2<f64> = match &wx {
+        Some(wx) => prep.x_design.t().dot(wx),
+        None => prep.x_design.t().dot(&*prep.x_design),
+    };
     // S_total at ρ = 0 (i.e. λ_j = 1 for every term). `combined_s` with a
     // zero rho of length `s_list.len()` yields `Σ_j S_j` (each `exp(0)=1`),
     // so this warm start is correct for both single- and multi-smooth.
@@ -49,7 +55,10 @@ fn qgam_warm_start(
     for i in 0..p {
         a_gauss[[i, i]] += ridge_g;
     }
-    let xty: Array1<f64> = prep.x_design.t().dot(&y.to_owned());
+    let xty: Array1<f64> = match &wx {
+        Some(wx) => wx.t().dot(&y),
+        None => prep.x_design.t().dot(&y.to_owned()),
+    };
     let chol_g = a_gauss
         .cholesky(UPLO::Lower)
         .map_err(|e| GamrsError::SingularSystem(format!("ELF warm-start Cholesky: {e}")))?;
@@ -63,7 +72,10 @@ fn qgam_warm_start(
         .zip(mu_gauss.iter())
         .map(|(&yi, &mi)| yi - mi)
         .collect();
-    let sigma2_hat = r_vec.iter().map(|&ri| ri * ri).sum::<f64>() / (n as f64).max(1.0);
+    let sigma2_hat = match prior_weights {
+        Some(w) => r_vec.iter().zip(w).map(|(&ri, &wi)| wi * ri * ri).sum::<f64>() / w.sum(),
+        None => r_vec.iter().map(|&ri| ri * ri).sum::<f64>() / (n as f64).max(1.0),
+    };
 
     // 3) Empirical τ-quantile of residuals → per-obs constant shift on η.
     let mut r_sorted = r_vec.clone();
@@ -112,11 +124,22 @@ fn derive_elf_sigma_lambda(
     (sigma_auto, lambda_auto)
 }
 
-/// Population standard deviation of `y`, or 1 when it is zero or not finite.
-pub(crate) fn response_scale(y: ArrayView1<f64>) -> f64 {
-    let n = y.len().max(1) as f64;
-    let mean = y.sum() / n;
-    let sd = (y.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / n).sqrt();
+/// Population standard deviation of `y`, weighted by the prior weights when
+/// given (rows of weight 0 do not set the units), or 1 when it is zero or not
+/// finite. All-one weights give the unweighted value bit for bit.
+pub(crate) fn response_scale(y: ArrayView1<f64>, prior_weights: Option<ArrayView1<f64>>) -> f64 {
+    let sd = match prior_weights {
+        Some(w) => {
+            let total = w.sum();
+            let mean = (&y * &w).sum() / total;
+            (y.iter().zip(w).map(|(&v, &wi)| wi * (v - mean) * (v - mean)).sum::<f64>() / total).sqrt()
+        }
+        None => {
+            let n = y.len().max(1) as f64;
+            let mean = y.sum() / n;
+            (y.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / n).sqrt()
+        }
+    };
     if sd.is_finite() && sd > 0.0 {
         sd
     } else {
@@ -195,6 +218,24 @@ pub(crate) fn check_tau(tau: f64) -> Result<()> {
     )))
 }
 
+/// Prior weights of a quantile fit: finite, non-negative, not all zero. Each
+/// multiplies its row's ELF deviance, as in qgam's `elf`, so they are not
+/// normalised: scaling them all by `c` is the fit at σ/c.
+pub(crate) fn check_prior_weights(prior_weights: Option<ArrayView1<f64>>) -> Result<()> {
+    let Some(w) = prior_weights else { return Ok(()) };
+    if let Some(&bad) = w.iter().find(|v| !(v.is_finite() && **v >= 0.0)) {
+        return Err(GamrsError::InvalidParameter(format!(
+            "quantile (ELF) prior weights must be finite and >= 0; got {bad}"
+        )));
+    }
+    if w.sum() <= 0.0 {
+        return Err(GamrsError::InvalidParameter(
+            "quantile (ELF) prior weights are all zero".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// σ and λ are positive, or 0 to have them derived from the data.
 fn check_elf_scale(sigma: f64, lambda: f64) -> Result<()> {
     for (name, v) in [("sigma", sigma), ("lambda", lambda)] {
@@ -219,7 +260,7 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     init_lambda: f64,
 ) -> Result<FittedGam> {
     check_tau(tau)?;
-    crate::inner::armijo::reject_prior_weights(prior_weights.is_some())?;
+    check_prior_weights(prior_weights)?;
     check_elf_scale(init_sigma, init_lambda)?;
 
     // Fit in units of sd(y). The ELF working weights scale as 1/y², so in raw
@@ -228,9 +269,9 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     // dollars it stopped at λ ≈ 1 with the smooth shrunk to nothing. A
     // quantile is equivariant to rescaling y, so the fit is done on y/s and
     // mapped back.
-    let y_scale = response_scale(y);
+    let y_scale = response_scale(y, prior_weights);
     let y_std: Array1<f64> = y.mapv(|v| v / y_scale);
-    let (beta, sigma2_hat) = qgam_warm_start(&prep, y_std.view(), tau)?;
+    let (beta, sigma2_hat) = qgam_warm_start(&prep, y_std.view(), prior_weights, tau)?;
     let (sigma, lambda) =
         derive_elf_sigma_lambda(init_sigma / y_scale, init_lambda / y_scale, sigma2_hat, tau);
     let loss = ElfLoss { tau, sigma, lambda };

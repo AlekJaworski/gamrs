@@ -17,9 +17,13 @@
 //! 4. The final fit is the ELF REML fit at the chosen σ, warm-started from
 //!    the lowest-loss evaluation. A given `log_sigma` skips 1–3.
 //!
-//! Every fit sees `y / sd(y)` by default ([`QgamUnits::Standardized`]), so
-//! the path is equivariant in `y`; [`QgamUnits::Raw`] lets mgcv's tolerances
-//! see `y` as given, as qgam does, and is not.
+//! Every fit sees `y / sd(y)` by default ([`QgamUnits::Standardized`]; the
+//! prior-weighted sd under weights), so the path is equivariant in `y`;
+//! [`QgamUnits::Raw`] lets mgcv's tolerances see `y` as given, as qgam does,
+//! and is not.
+//!
+//! Prior weights ([`fit_quantile_qgam_weighted`]) follow qgam's
+//! `argGam = list(weights = w)`, which weights only some of the steps.
 //!
 //! [`QgamPilot::Reml`] is qgam's `argGam = list(method = "REML")`. Deliberate
 //! difference from qgam: the SHASH fit inside `err` is solved to convergence
@@ -42,7 +46,7 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::design::{DesignStrategy, PreparedDesign, Predictor};
 use crate::error::{GamrsError, Result};
-use crate::fit::quantile::{check_tau, elf_fitted_gam};
+use crate::fit::quantile::{check_prior_weights, check_tau, elf_fitted_gam};
 use crate::fit::FittedGam;
 use crate::inner::CholeskySolver;
 use crate::outer::BracketedBrent;
@@ -105,10 +109,10 @@ pub enum QgamUnits {
 }
 
 impl QgamUnits {
-    /// The scale the fits divide `y` by.
-    fn y_scale(self, y: ArrayView1<f64>) -> f64 {
+    /// The scale the fits divide `y` by: the (prior-weighted) sd of `y`.
+    fn y_scale(self, y: ArrayView1<f64>, prior_weights: Option<ArrayView1<f64>>) -> f64 {
         match self {
-            Self::Standardized => crate::fit::quantile::response_scale(y),
+            Self::Standardized => crate::fit::quantile::response_scale(y, prior_weights),
             Self::Raw => 1.0,
         }
     }
@@ -160,16 +164,37 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
     tau: f64,
     opts: QgamOpts,
 ) -> Result<(FittedGam, QgamCalibration)> {
+    fit_quantile_qgam_weighted(design, x, y, None, tau, opts)
+}
+
+/// [`fit_quantile_qgam_with`] under prior weights, as `qgam()` given
+/// `argGam = list(weights = w)`. qgam passes them to every `gam()` call: the
+/// Gaussian pilot, the ELF fits (whose deviance each weight multiplies) and
+/// so the per-observation scores of the calibration loss. It does not weight
+/// the rest, and neither does this: `err`'s SHASH fit to the pilot's
+/// standardised residuals, its sample size, the design moments `E(xx')` and
+/// `E(x)E(x)'` of the loss, and 1.3.4's empirical residual quantile in the
+/// starting coefficients.
+pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
+    design: &D,
+    x: ArrayView2<f64>,
+    y: ArrayView1<f64>,
+    prior_weights: Option<ArrayView1<f64>>,
+    tau: f64,
+    opts: QgamOpts,
+) -> Result<(FittedGam, QgamCalibration)> {
     let QgamOpts { version, pilot, units, log_sigma: fixed } = opts;
     check_tau(tau)?;
+    crate::fit::check_lengths(x, y, prior_weights)?;
+    check_prior_weights(prior_weights)?;
     let prep = design.prepare(x)?;
     // The ELF fits below do not impose shape constraints.
     if prep.constraints.is_some() {
         return Err(crate::fit::canonical::shape_constraints_unsupported("ElfLoss"));
     }
     // Every fit, and so every tolerance and Brent's on log σ, sees y / y_scale.
-    let y_scale = units.y_scale(y);
-    let pilot = pilot::fit_pilot(pilot, design, &prep, x, y, y_scale)?;
+    let y_scale = units.y_scale(y, prior_weights);
+    let pilot = pilot::fit_pilot(pilot, design, &prep, x, y, prior_weights, y_scale)?;
     let n = y.len();
     let var_hat = pilot.scale;
     let mu_pilot = prep.x_design.dot(&pilot.beta);
@@ -198,6 +223,7 @@ pub fn fit_quantile_qgam_with<D: DesignStrategy>(
         let score = CalFastLoss {
             prep: &prep,
             y_std: y.mapv(|v| v / y_scale),
+            prior_weights: prior_weights.map(|w| w.to_owned()),
             tau,
             co: co / y_scale,
             beta0: beta0.clone(),

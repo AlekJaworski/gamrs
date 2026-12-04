@@ -51,8 +51,9 @@ pub struct ArmijoElfInner<S: LinearSolver = CholeskySolver> {
     /// smoothing parameter), and the Armijo objective penalises with that
     /// `s_total` — so the loop below is term-count agnostic.
     pub s_list: Vec<Array2<f64>>,
-    /// Family carries (τ, σ, λ). Weighted quantile fits are not supported
-    /// yet: `fit` refuses `prior_weights` rather than ignore them.
+    /// Family carries (τ, σ, λ). Prior weights multiply each row's ELF
+    /// deviance, as in qgam's `elf` (`2·wt·term/σ`), and so its gradient,
+    /// working weight and their η-derivatives.
     pub family: Family<ElfLoss, IdentityLink, ElfVariance>,
     pub opts: ArmijoElfOpts,
     /// Warm-start β. When supplied, skips the Gaussian-init linear solves
@@ -81,21 +82,12 @@ impl Default for ArmijoElfOpts {
     }
 }
 
-/// Weighted quantile (ELF) fits are not supported yet; refusing the weights
-/// beats fitting as if they were all 1.
-pub(crate) fn reject_prior_weights(weighted: bool) -> Result<()> {
-    if weighted {
-        return Err(GamrsError::InvalidParameter(
-            "weighted quantile (ELF) fits are not supported yet: prior weights would be \
-             ignored. Fit without weights."
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
 impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
     type Fit = GaussianInnerFit<S>;
+
+    fn prior_weights(&self) -> Option<&Array1<f64>> {
+        self.prior_weights.as_ref()
+    }
 
     fn fit(&self, rho: &Array1<f64>) -> Result<Self::Fit> {
         debug_assert_eq!(
@@ -105,7 +97,6 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
             rho.len(),
             self.s_list.len()
         );
-        reject_prior_weights(self.prior_weights.is_some())?;
         let s_total = crate::design::combined_s(&self.s_list, rho, self.x_design.ncols());
         self.armijo_loop(s_total)
     }
@@ -151,7 +142,7 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         let a2 = Array1::from_shape_fn(self.y.len(), |i| {
             let s = crate::family::elf_parts(self.y[i], fit.eta[i], tau, sigma, lambda).sigmoid;
             let u = s * (1.0 - s);
-            u * (1.0 - 6.0 * u) / (lambda.powi(3) * sigma)
+            self.prior_weight(i) * u * (1.0 - 6.0 * u) / (lambda.powi(3) * sigma)
         });
         let xs = self.x_design.split();
         let a_inv = fit.a_inv_ref().clone();
@@ -183,6 +174,10 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
 }
 
 impl<S: LinearSolver> ArmijoElfInner<S> {
+    fn prior_weight(&self, i: usize) -> f64 {
+        self.prior_weights.as_ref().map_or(1.0, |w| w[i])
+    }
+
     fn armijo_loop(&self, s_total: Array2<f64>) -> Result<GaussianInnerFit<S>> {
         // s_total absorbs `Σ_j λ_j S_j`; keep `lambda_pen = 1` to match
         // the single-smooth algebra below verbatim.
@@ -219,7 +214,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
                 if !d.is_finite() {
                     return f64::INFINITY;
                 }
-                total += d;
+                total += self.prior_weight(i) * d;
             }
             let sb = s_total.dot(b);
             let pen: f64 = b.iter().zip(sb.iter()).map(|(&bi, &sbi)| bi * sbi).sum();
@@ -242,10 +237,10 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             for i in 0..n {
                 let s_i =
                     crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf).sigmoid;
-                // w_i = s_i(1-s_i) / (σ λ)
-                w[i] = s_i * (1.0 - s_i) / (sigma * lambda_elf);
-                // g_i = (s_i - (1-τ)) / σ
-                g[i] = (s_i - (1.0 - tau)) / sigma;
+                // w_i = wt_i·s_i(1-s_i) / (σ λ),  g_i = wt_i·(s_i - (1-τ)) / σ
+                let wt = self.prior_weight(i);
+                w[i] = wt * s_i * (1.0 - s_i) / (sigma * lambda_elf);
+                g[i] = wt * (s_i - (1.0 - tau)) / sigma;
             }
 
             // X'WX + λ_pen S + ridge.
@@ -317,17 +312,18 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             // ELF working weight w_i = ∂²L/∂μ² / 2 (since deviance = 2L,
             // the working weight should be d²(L)/dμ² to match the
             // Fisher-info Hessian shape used in PIRLS).
+            let wt = self.prior_weight(i);
             let w_i = 0.5 * parts.d2l_dmu;
-            working_weights[i] = w_i;
+            working_weights[i] = wt * w_i;
             // working response: η + g/w  where  g = (s - (1-τ))/σ, well-defined
-            // when w > 0.
+            // when w > 0; the prior weight cancels in the ratio.
             let g_i = (parts.sigmoid - (1.0 - tau)) / sigma;
-            working_response[i] = if w_i > 1e-12 {
+            working_response[i] = if wt * w_i > 1e-12 {
                 eta[i] + g_i / w_i
             } else {
                 eta[i]
             };
-            deviance += parts.deviance;
+            deviance += wt * parts.deviance;
         }
 
         // A at the converged β, unridged as in mgcv: it is the surface the
@@ -349,7 +345,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         // `∂W/∂η = −(1−2s)·s(1−s)/(λ²σ)` (qgam's `Dmu3 / 2`).
         let dw_deta: Array1<f64> = Array1::from_shape_fn(n, |i| {
             let s = crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf).sigmoid;
-            -(1.0 - 2.0 * s) * s * (1.0 - s) / (lambda_elf * lambda_elf * sigma)
+            -self.prior_weight(i) * (1.0 - 2.0 * s) * s * (1.0 - s) / (lambda_elf * lambda_elf * sigma)
         });
 
         Ok(GaussianInnerFit::<S> {

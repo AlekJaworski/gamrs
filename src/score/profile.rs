@@ -99,6 +99,12 @@ pub trait Profile<L: Loss> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MgcvTwoSigmaProfile;
 
+/// The rows the REML criterion counts: mgcv drops zero-weight rows
+/// (`gam.fit3`'s `good`, the families' `ls`), so they do not enter `n − Mp`.
+pub(crate) fn informative_rows(n: usize, prior_w: Option<ndarray::ArrayView1<f64>>) -> f64 {
+    prior_w.map_or(n, |w| w.iter().filter(|&&v| v > 0.0).count()) as f64
+}
+
 impl<L: Loss> Profile<L> for MgcvTwoSigmaProfile {
     fn dispersion<S: LinearSolver>(
         &self,
@@ -110,7 +116,7 @@ impl<L: Loss> Profile<L> for MgcvTwoSigmaProfile {
         mp: usize,
         prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Option<f64> {
-        let n_minus_mp = (inner.n as f64) - (mp as f64);
+        let n_minus_mp = informative_rows(inner.n, prior_w) - (mp as f64);
         let n_eff = (inner.n as f64) - tr_hinv_xtwx;
         let dp = inner.deviance + lambda * bsb;
         if n_minus_mp <= 0.0 || n_eff <= 0.0 || dp <= 0.0 || inner.deviance <= 0.0 {
@@ -133,7 +139,7 @@ impl<L: Loss> Profile<L> for MgcvTwoSigmaProfile {
         mp: usize,
         prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Option<Vec<f64>> {
-        let n_minus_mp = (inner.n as f64) - (mp as f64);
+        let n_minus_mp = informative_rows(inner.n, prior_w) - (mp as f64);
         if n_minus_mp <= 0.0 {
             return None;
         }

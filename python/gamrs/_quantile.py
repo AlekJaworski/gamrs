@@ -47,89 +47,9 @@ from . import _gamrs_native
 from ._coerce import to_1d_array, to_2d_with_columns
 from ._fitter import Gam, _resolve_term_cols
 from ._low_level import CrStableTerm, CrTerm, TeTerm, _term_to_tuple
-from ._options import (
-    checks_options,
-    fit_quantile_lss_rule,
-    fit_quantile_rule,
-    tune_quantile_sigma_rule,
-)
+from ._options import checks_options, fit_quantile_lss_rule, fit_quantile_rule
+from ._quantile_cv import prior_weights, tune_quantile_sigma
 
-# A fold fit that fails numerically scores +inf at that σ; any other error
-# (a bad design, a bad argument) is the caller's and is raised.
-NUMERICAL_FAILURES = (RuntimeError, ArithmeticError, np.linalg.LinAlgError)
-
-
-def _pinball(y: np.ndarray, y_pred: np.ndarray, tau: float) -> float:
-    """Mean pinball loss at quantile ``tau``."""
-    r = y - y_pred
-    return float(np.maximum(tau * r, (tau - 1.0) * r).mean())
-
-
-def _build_folds(
-    n: int, n_folds: int, seed: int
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """K equal-size folds via a permuted index split.
-
-    Returns a list of ``(test_idx, train_idx)`` pairs.
-    """
-    if n_folds < 2:
-        raise ValueError(f"n_folds must be >= 2, got {n_folds}")
-    rng = np.random.default_rng(seed)
-    perm = rng.permutation(n)
-    fold_size = n // n_folds
-    folds: list[tuple[np.ndarray, np.ndarray]] = []
-    for i in range(n_folds):
-        test_idx = perm[i * fold_size : (i + 1) * fold_size]
-        train_mask = np.ones(n, dtype=bool)
-        train_mask[test_idx] = False
-        folds.append((test_idx, np.where(train_mask)[0]))
-    return folds
-
-
-def _fit_elf_native(
-    x_2d: np.ndarray,
-    y: np.ndarray,
-    tau: float,
-    sigma: float,
-    k: int,
-    design: str,
-    terms: Optional[Sequence[Any]] = None,
-) -> Any:
-    """Run a single ELF fit at the given (τ, σ). Returns the ``FittedGam``.
-
-    The σ argument is plumbed as the native binding's ``elf_sigma`` kwarg
-    (gamrs's name for qgam's σ scale parameter). ``sigma=0.0`` defers to
-    the Rust-side heuristic, matching v0.x semantics.
-
-    One column and no ``terms``: hits the native ``fit`` directly with
-    ``(k, design)``. Several columns and no ``terms``: the
-    ``Gam(k_default=k, design=design)`` the final fit uses, one term per column.
-    ``terms`` given: ``Gam(family="quantile", terms=...)``; ``k`` / ``design``
-    are ignored. ``terms`` must be
-    integer-column (resolved upfront by the caller) so it survives the CV
-    row-slicing that drops the column-name context.
-    """
-    if terms is not None or x_2d.shape[1] > 1:
-        # The native single-smooth fit reads column 0 only; several columns
-        # get one term each, built as the final `Gam(k_default, design)` does.
-        g = (
-            Gam(family="quantile", terms=list(terms))
-            if terms is not None
-            else Gam(family="quantile", k_default=int(k), design=design)
-        )
-        g._elf_tau = float(tau)  # type: ignore[attr-defined]
-        g._elf_sigma = float(sigma)  # type: ignore[attr-defined]
-        g.fit(x_2d, y)
-        return g._fitted
-    return _gamrs_native.fit(
-        "elf",
-        x_2d,
-        y,
-        k=int(k),
-        design=design,
-        tau=float(tau),
-        elf_sigma=float(sigma),
-    )
 
 
 def _shash_co(
@@ -215,148 +135,6 @@ def _calibrate_quantile_intercept(
     return shift
 
 
-def _cv_loss_at_sigma(
-    sigma: float,
-    x_2d: np.ndarray,
-    y: np.ndarray,
-    tau: float,
-    k: int,
-    folds: Sequence[tuple[np.ndarray, np.ndarray]],
-    design: str,
-    terms: Optional[Sequence[Any]] = None,
-) -> float:
-    """K-fold mean pinball loss at the given σ. Folds that fail
-    numerically or produce NaN predictions contribute ``+inf``.
-    """
-    losses: list[float] = []
-    for test_idx, train_idx in folds:
-        try:
-            x_tr = np.ascontiguousarray(x_2d[train_idx], dtype=np.float64)
-            y_tr = np.ascontiguousarray(y[train_idx], dtype=np.float64)
-            x_te = np.ascontiguousarray(x_2d[test_idx], dtype=np.float64)
-            f = _fit_elf_native(
-                x_tr, y_tr, tau=tau, sigma=sigma, k=k, design=design, terms=terms
-            )
-            y_pred = np.asarray(f.predict(x_te))
-            if not np.all(np.isfinite(y_pred)):
-                losses.append(np.inf)
-                continue
-            losses.append(_pinball(y[test_idx], y_pred, tau))
-        except NUMERICAL_FAILURES:
-            losses.append(np.inf)
-    if not losses:
-        return float("inf")
-    return float(np.mean(losses))
-
-
-@checks_options(tune_quantile_sigma_rule)
-def tune_quantile_sigma(
-    X: Any,
-    y: Any,
-    tau: float,
-    k: int = 10,
-    K_folds: int = 5,
-    brent_bracket: Optional[tuple[float, float]] = None,
-    design: str = "cr",
-    seed: int = 0,
-    xatol: float = 0.05,
-    terms: Optional[Sequence[Any]] = None,
-) -> tuple[float, dict[str, Any]]:
-    """Pick σ for the ELF / quantile family via K-fold pinball CV.
-
-    Runs SciPy's bounded Brent on ``log σ`` and minimises mean held-out
-    pinball loss across ``K_folds`` folds. Returns ``(σ̂, info)`` where
-    ``info`` contains the loss at the optimum, the Brent eval count, and
-    the (log) bracket.
-
-    Args:
-      X: ``(n, d)`` design matrix (DataFrame / ndarray / 1-D vector
-        accepted).
-      y: ``(n,)`` response.
-      tau: target quantile, in ``(0, 1)``.
-      k: basis dimension for the single ELF smooth (matches the inner
-        ``Gam(family='elf')`` fit).
-      K_folds: number of CV folds (default 5).
-      brent_bracket: ``(log_lo, log_hi)`` bracket on ``log σ``. Defaults
-        to ``(log(0.05 · sd(y)), log(5 · sd(y)))`` — a 100× span centred
-        on the response scale, matching v0.x's default.
-      design: spline basis for the smooth (``'cr'`` default).
-      seed: RNG seed for fold construction.
-      xatol: Brent absolute tolerance in ``log σ`` space (default 0.05 ≈
-        5% in σ — empirically enough for stable σ̂ on n ≥ 200).
-      terms: optional typed-term list (``CrTerm`` / ``TeTerm`` / …) for a
-        multi-smooth additive quantile. When given, ``k`` / ``design`` are
-        ignored and every fold fit uses this additive design. σ stays a
-        single family-level scale (one CV search), not per-term.
-    """
-    try:
-        from scipy.optimize import minimize_scalar
-    except ImportError as exc:
-        raise ImportError(
-            "tune_quantile_sigma requires scipy. Install with `pip install scipy`."
-        ) from exc
-
-    if not 0.0 < tau < 1.0:
-        raise ValueError(f"tau must be in (0, 1); got tau={tau}")
-
-    x_2d, cols_for_terms = to_2d_with_columns(X, None)
-    y_arr = to_1d_array(y, name="y")
-    if x_2d.shape[0] != y_arr.shape[0]:
-        raise ValueError(
-            f"X has {x_2d.shape[0]} rows but y has {y_arr.shape[0]} elements"
-        )
-    n = y_arr.shape[0]
-
-    folds = _build_folds(n, K_folds, seed)
-
-    if brent_bracket is None:
-        y_scale = float(np.std(y_arr))
-        if y_scale <= 0.0:
-            y_scale = 1.0
-        brent_bracket = (np.log(0.05 * y_scale), np.log(5.0 * y_scale))
-    lo, hi = float(brent_bracket[0]), float(brent_bracket[1])
-    if not lo < hi:
-        raise ValueError(
-            f"brent_bracket must satisfy lo < hi; got ({lo}, {hi})"
-        )
-
-    # Resolve any string-column terms to integer columns now — CV slices
-    # x_2d to a bare ndarray per fold, losing the column-name context.
-    resolved_terms = (
-        [_resolve_term_cols(t, list(cols_for_terms)) for t in terms]
-        if terms is not None
-        else None
-    )
-
-    def objective(log_sigma: float) -> float:
-        return _cv_loss_at_sigma(
-            float(np.exp(log_sigma)), x_2d, y_arr, tau, k, folds, design,
-            terms=resolved_terms,
-        )
-
-    result = minimize_scalar(
-        objective,
-        bounds=(lo, hi),
-        method="bounded",
-        options={"xatol": float(xatol)},
-    )
-    if not np.isfinite(result.fun):
-        raise RuntimeError(
-            "tune_quantile_sigma: every CV fold fit failed at every σ tried "
-            f"(log σ in [{lo:.3g}, {hi:.3g}]); no σ could be chosen."
-        )
-    sigma_hat = float(np.exp(result.x))
-    info: dict[str, Any] = {
-        "sigma": sigma_hat,
-        "log_sigma": float(result.x),
-        "cv_loss": float(result.fun),
-        "n_brent_evals": int(result.nfev),
-        "n_folds": int(K_folds),
-        "bracket_log_sigma": (lo, hi),
-        "tau": float(tau),
-        "k": None if terms is not None else int(k),
-    }
-    return sigma_hat, info
 
 
 @checks_options(fit_quantile_rule)
@@ -377,6 +155,7 @@ def fit_quantile(
     qgam_version: Optional[str] = None,
     qgam_pilot: Optional[str] = None,
     qgam_units: Optional[str] = None,
+    weights: Any = None,
 ) -> Gam:
     """Fit a quantile (ELF) GAM with σ chosen by K-fold pinball CV.
 
@@ -430,6 +209,19 @@ def fit_quantile(
         given, ``k`` / ``design`` are ignored and the SHASH pilot, every CV
         fold, and the final fit all use this additive design. σ remains a
         single family-level scale (one CV / SHASH search across all terms).
+      weights: optional ``(n,)`` prior weights, finite and ``>= 0``. Each
+        multiplies its row's ELF loss, as mgcv's ``gam(..., family = elf(...),
+        weights = w)``; they are not normalised, so scaling them all by ``c``
+        is the fit at ``σ / c``. They reach the CV σ search (weighted fold
+        fits and held-out loss) and the final fit. With ``sigma="qgam"`` they
+        are qgam's ``argGam = list(weights = w)``, which qgam applies only in
+        part: the Gaussian pilot, the ELF fits and the calibration's scores
+        are weighted, while ``err`` (an unweighted SHASH fit to every pilot
+        residual, zero weights included), the calibration's design moments
+        and qgam 1.3.4's starting quantile are not. The default
+        ``qgam_units="standardized"`` divides ``y`` by its weighted sd.
+        Not available with ``coverage_calibrate`` or a ``preset``, whose
+        coverage shift and SHASH σ are unweighted.
 
     Returns:
       A fitted :class:`gamrs.Gam` with extra attributes attached:
@@ -450,6 +242,11 @@ def fit_quantile(
         raise ValueError("qgam_pilot applies only with sigma='qgam'")
     if qgam_units is not None and sigma != "qgam":
         raise ValueError("qgam_units applies only with sigma='qgam'")
+    if weights is not None and (coverage_calibrate or preset is not None):
+        raise ValueError(
+            "weights cannot be combined with coverage_calibrate or a preset: the "
+            "coverage shift and the SHASH σ are unweighted. Fit with weights alone."
+        )
 
     # Preset resolution mirrors mgcv_rust._quantile.fit_quantile.
     use_shash = False
@@ -469,6 +266,7 @@ def fit_quantile(
     y_full = to_1d_array(y, name="y")
     x_2d_contig = np.ascontiguousarray(x_2d_full, dtype=np.float64)
     y_contig = np.ascontiguousarray(y_full, dtype=np.float64)
+    w_arr = None if weights is None else prior_weights(weights, y_contig.shape[0])
 
     # Multi-smooth: resolve string-column terms to integer columns up front
     # so the SHASH pilot and the CV folds (which slice X to a bare ndarray,
@@ -486,6 +284,7 @@ def fit_quantile(
         return _fit_quantile_qgam(
             x_2d_contig, y_contig, float(tau), int(k), design, resolved_terms, coverage_calibrate,
             qgam_version or "2.0.0", qgam_pilot or "GCV.Cp", qgam_units or "standardized",
+            w_arr,
         )
 
     co_val: Optional[float] = None
@@ -506,6 +305,7 @@ def fit_quantile(
             seed=seed,
             xatol=xatol,
             terms=resolved_terms,
+            weights=w_arr,
             # k / design mean nothing next to terms, and would warn.
             **({"k": k, "design": design} if resolved_terms is None else {}),
         )
@@ -521,7 +321,7 @@ def fit_quantile(
         g = Gam(family="quantile", k_default=int(k), design=design)
     g._elf_tau = float(tau)  # type: ignore[attr-defined]
     g._elf_sigma = float(sigma)  # type: ignore[attr-defined]
-    g.fit(X, y)
+    g.fit(X, y, sample_weight=w_arr)
 
     # qgam-style coverage calibration (policy lives in this module; the
     # intercept shift is applied via the core's generic shift_intercept).
@@ -549,6 +349,7 @@ def _fit_quantile_qgam(
     version: str,
     pilot: str,
     units: str,
+    weights: Optional[np.ndarray],
 ) -> Gam:
     """`fit_quantile(sigma="qgam")`: the native qgam-calibrated ELF fit."""
     if terms is None:
@@ -556,10 +357,12 @@ def _fit_quantile_qgam(
             raise ValueError("sigma='qgam' supports design='cr' or explicit terms")
         terms = [CrTerm(i, k=k) for i in range(x.shape[1])]
     native, info = _gamrs_native.fit_quantile_qgam(
-        x, y, [_term_to_tuple(t) for t in terms], tau, version, pilot, units=units
+        x, y, [_term_to_tuple(t) for t in terms], tau, version, pilot, units=units,
+        weights=weights,
     )
     g = Gam._wrap_native_fitted(native)
     g.family, g._gamrs_family, g.terms = "quantile", "elf", list(terms)
+    g.sample_weight = weights
     coverage_shift = (
         _calibrate_quantile_intercept(g._fitted, x, y, tau) if coverage_calibrate else None
     )

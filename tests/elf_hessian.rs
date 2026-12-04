@@ -3,7 +3,8 @@
 //! the Hessian needs the exact log|A| term (the inner solver's
 //! `log_det_beta_chain_hessian`). The Fisher approximation it replaced was
 //! off by up to 2× here. Checked against central differences of the full
-//! gradient.
+//! gradient, unweighted and under prior weights (which scale every row's
+//! weight and its η-derivatives).
 
 use std::marker::PhantomData;
 
@@ -25,15 +26,14 @@ fn load_xy(name: &str) -> (Array2<f64>, Array1<f64>) {
     (Array2::from_shape_vec((x.len(), 1), x).unwrap(), Array1::from_vec(col("y_train")))
 }
 
-#[test]
-fn elf_hessian_matches_finite_differences_at_small_sigma() {
+fn check_hessian(prior_weights: Option<Array1<f64>>) {
     let (x, y) = load_xy("quantile_oos_hetero_n800_cr");
     let prep = Cr { k: 10 }.prepare(x.view()).unwrap();
     let (tau, sigma, lambda) = (0.9_f64, 0.05, 0.01);
     let inner = ArmijoElfInner::<CholeskySolver> {
         x_design: prep.x_design.clone(),
         y: y.clone(),
-        prior_weights: None,
+        prior_weights,
         s_list: prep.s_list.clone(),
         family: elf_identity(tau, sigma, lambda),
         opts: ArmijoElfOpts::default(),
@@ -57,5 +57,22 @@ fn elf_hessian_matches_finite_differences_at_small_sigma() {
         let fd = (grad(rho + eps) - grad(rho - eps)) / (2.0 * eps);
         let rel = (h[[0, 0]] - fd).abs() / fd.abs().max(1e-3);
         assert!(rel < 1e-6, "ρ = {rho}: analytic {} vs FD {fd} (rel {rel:.1e})", h[[0, 0]]);
+        let value = |r: f64| score.value(&Array1::from_vec(vec![r])).unwrap();
+        let fd_g = (value(rho + eps) - value(rho - eps)) / (2.0 * eps);
+        let rel_g = (grad(rho) - fd_g).abs() / fd_g.abs().max(1e-3);
+        assert!(rel_g < 1e-6, "ρ = {rho}: gradient {} vs FD {fd_g} (rel {rel_g:.1e})", grad(rho));
     }
+}
+
+#[test]
+fn elf_hessian_matches_finite_differences_at_small_sigma() {
+    check_hessian(None);
+}
+
+/// Non-uniform weights in (0.2, 3) with every 37th row at zero.
+#[test]
+fn weighted_elf_hessian_matches_finite_differences_at_small_sigma() {
+    let n = load_xy("quantile_oos_hetero_n800_cr").1.len();
+    let w = Array1::from_shape_fn(n, |i| if i % 37 == 0 { 0.0 } else { 0.2 + 2.8 * ((i * 7919) % 101) as f64 / 100.0 });
+    check_hessian(Some(w));
 }

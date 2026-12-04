@@ -1,7 +1,9 @@
 //! `fit_quantile_qgam_with` against qgam 2.0.0 and 1.3.4 (`qgam()` with its
 //! default GCV.Cp pilot, and with a REML one) on synthetic fixtures from
-//! scripts/r/gen_qgam_calibration_fixtures.R, in both `QgamUnits`; the GCV
-//! pilot's derivatives against finite differences.
+//! scripts/r/gen_qgam_calibration_fixtures.R, in both `QgamUnits`, and under
+//! prior weights (`argGam = list(weights = w)`) on those from
+//! scripts/r/gen_qgam_weighted_fixtures.R; the GCV pilot's derivatives
+//! against finite differences.
 
 use std::path::PathBuf;
 
@@ -11,7 +13,7 @@ use serde::Deserialize;
 use gamrs::design::{Additive, TermSpec};
 use gamrs::fit::qgam::pilot::GaussianGcv;
 use gamrs::traits::ScoreDerivatives;
-use gamrs::{fit_quantile_qgam_with, DesignStrategy, QgamOpts, QgamUnits};
+use gamrs::{fit_quantile_qgam_weighted, fit_quantile_qgam_with, DesignStrategy, QgamOpts, QgamUnits};
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -19,9 +21,13 @@ struct Fixture {
     pilot: String,
     x: Vec<Vec<f64>>,
     y: Vec<f64>,
+    #[serde(default)]
+    weights: Option<Vec<f64>>,
     k: usize,
     tau: f64,
     err: f64,
+    #[serde(default)]
+    err_converged: Option<f64>,
     log_sigma: f64,
     fitted: Vec<f64>,
 }
@@ -58,13 +64,16 @@ fn check(name: &str) {
 fn check_in(name: &str, units: QgamUnits) {
     let fx = load(name);
     let (design, x, y) = problem(&fx);
+    let w = fx.weights.clone().map(Array1::from_vec);
     let opts = QgamOpts {
         version: fx.qgam_version.parse().unwrap(),
         pilot: fx.pilot.parse().unwrap(),
         units,
         ..QgamOpts::default()
     };
-    let (fit, cal) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).expect("fit");
+    let (fit, cal) =
+        fit_quantile_qgam_weighted(&design, x.view(), y.view(), w.as_ref().map(|w| w.view()), fx.tau, opts)
+            .expect("fit");
     let curve = fit.predict(x.view()).expect("predict");
     let max_rel = curve
         .iter()
@@ -78,8 +87,17 @@ fn check_in(name: &str, units: QgamUnits) {
         cal.err, fx.err, cal.log_sigma, fx.log_sigma, max_abs / scale
     );
     // err: the SHASH fit is solved to convergence where qgam stops BFGS at
-    // a relative change of 1.5e-8.
-    assert!((cal.err / fx.err - 1.0).abs() < 1e-4, "{units:?}: err {} vs {}", cal.err, fx.err);
+    // a relative change of 1.5e-8. Where the fixture has qgam's err with that
+    // fit converged too, err must match it; qgam's own may then be further off.
+    let err_bar = match fx.err_converged {
+        Some(ec) => {
+            eprintln!("{name} {units:?}: err vs qgam's with its SHASH fit converged: rel {:.1e}", cal.err / ec - 1.0);
+            assert!((cal.err / ec - 1.0).abs() < 1e-5, "{units:?}: err {} vs converged {ec}", cal.err);
+            1e-3
+        }
+        None => 1e-4,
+    };
+    assert!((cal.err / fx.err - 1.0).abs() < err_bar, "{units:?}: err {} vs {}", cal.err, fx.err);
     assert!((cal.log_sigma - fx.log_sigma).abs() < 1e-3, "{units:?}: log σ {} vs {}", cal.log_sigma, fx.log_sigma);
     assert!(max_abs / scale < 1e-5, "{units:?}: curve off by {:.2e} of max|y|", max_abs / scale);
     assert!(fit.converged, "{name} {units:?}: final fit not converged");
@@ -100,33 +118,77 @@ fixture_tests! {
     qgam134_1d_heavy_tailed_upper_quantile_gcv => "qgam134_1d_t3_n400_q0.9_gcv",
     qgam134_2d_skewed_lower_quantile => "qgam134_2d_skew_n500_q0.2",
     qgam134_2d_skewed_lower_quantile_gcv => "qgam134_2d_skew_n500_q0.2_gcv",
+    qgam_weighted_1d_upper_quantile => "qgam_w_1d_hetero_n400_q0.8",
+    qgam_weighted_1d_upper_quantile_gcv => "qgam_w_1d_hetero_n400_q0.8_gcv",
+    qgam_weighted_2d_lower_quantile => "qgam_w_2d_skew_n500_q0.2",
+    qgam_weighted_2d_lower_quantile_gcv => "qgam_w_2d_skew_n500_q0.2_gcv",
+    qgam134_weighted_1d_upper_quantile => "qgam134_w_1d_hetero_n400_q0.8",
+    qgam134_weighted_1d_upper_quantile_gcv => "qgam134_w_1d_hetero_n400_q0.8_gcv",
+    qgam134_weighted_2d_lower_quantile => "qgam134_w_2d_skew_n500_q0.2",
+    qgam134_weighted_2d_lower_quantile_gcv => "qgam134_w_2d_skew_n500_q0.2_gcv",
 }
 
-/// In the default units every fit and tolerance sees `y / sd(y)`, so rescaling
-/// `y` by `c` shifts log σ by exactly `ln c` and scales the curve by `c`, up
-/// to rounding, for both pilots and both releases, even where a search stops
-/// on a flat criterion.
-#[test]
-fn qgam_calibration_is_equivariant_in_y() {
-    let fx = load("qgam_2d_skew_n500_q0.2");
+/// In the default units every fit and tolerance sees `y / sd(y)` (the
+/// weighted sd under prior weights), so rescaling `y` by `c` shifts log σ by
+/// exactly `ln c` and scales the curve by `c`, up to rounding, for both
+/// pilots and both releases, even where a search stops on a flat criterion.
+fn check_equivariance(name: &str) {
+    let fx = load(name);
     let (design, x, y) = problem(&fx);
+    let w = fx.weights.clone().map(Array1::from_vec);
+    let w = w.as_ref().map(|w| w.view());
     for version in ["2.0.0", "1.3.4"] {
         for pilot in ["GCV.Cp", "REML"] {
             let opts = QgamOpts { version: version.parse().unwrap(), pilot: pilot.parse().unwrap(), ..QgamOpts::default() };
-            let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).unwrap();
+            let (a, ca) = fit_quantile_qgam_weighted(&design, x.view(), y.view(), w, fx.tau, opts).unwrap();
             let pa = a.predict(x.view()).unwrap();
             let range = pa.iter().map(|v| v.abs()).fold(0.0, f64::max);
             for c in [1e3, 1e-3] {
-                let (b, cb) = fit_quantile_qgam_with(&design, x.view(), (&y * c).view(), fx.tau, opts).unwrap();
+                let (b, cb) = fit_quantile_qgam_weighted(&design, x.view(), (&y * c).view(), w, fx.tau, opts).unwrap();
                 let pb = b.predict(x.view()).unwrap();
                 let off = pa.iter().zip(&pb).map(|(u, v)| (v / c - u).abs()).fold(0.0, f64::max) / range;
                 let shift = cb.log_sigma - ca.log_sigma - c.ln();
-                let case = format!("{version} {pilot}, y·{c:e}");
+                let case = format!("{name} {version} {pilot}, y·{c:e}");
                 eprintln!("{case}: log σ shift − ln c {shift:.1e}, curve off {off:.1e} of max|curve|");
                 assert!((cb.err / ca.err - 1.0).abs() < 1e-9, "{case}: err {} vs {}", cb.err, ca.err);
                 assert!(shift.abs() < 1e-9, "{case}: log σ {} vs {}", cb.log_sigma, ca.log_sigma);
                 assert!(off < 1e-9, "{case}: curve off by {off:.2e} of max|curve|");
             }
+        }
+    }
+}
+
+#[test]
+fn qgam_calibration_is_equivariant_in_y() {
+    check_equivariance("qgam_2d_skew_n500_q0.2");
+}
+
+#[test]
+fn weighted_qgam_calibration_is_equivariant_in_y() {
+    check_equivariance("qgam_w_2d_skew_n500_q0.2");
+}
+
+/// All-one prior weights are the unweighted calibration, for both pilots and
+/// releases: the same err, log σ and curve to rounding.
+#[test]
+fn all_one_weights_reproduce_the_unweighted_qgam_fit() {
+    let fx = load("qgam_1d_t3_n400_q0.9");
+    let (design, x, y) = problem(&fx);
+    let ones = Array1::<f64>::ones(y.len());
+    for version in ["2.0.0", "1.3.4"] {
+        for pilot in ["GCV.Cp", "REML"] {
+            let opts = QgamOpts { version: version.parse().unwrap(), pilot: pilot.parse().unwrap(), ..QgamOpts::default() };
+            let (a, ca) = fit_quantile_qgam_with(&design, x.view(), y.view(), fx.tau, opts).unwrap();
+            let (b, cb) = fit_quantile_qgam_weighted(&design, x.view(), y.view(), Some(ones.view()), fx.tau, opts).unwrap();
+            let (pa, pb) = (a.predict(x.view()).unwrap(), b.predict(x.view()).unwrap());
+            let range = pa.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            let off = pa.iter().zip(&pb).map(|(u, v)| (u - v).abs()).fold(0.0, f64::max) / range;
+            let case = format!("{version} {pilot}");
+            eprintln!("{case}: all-one weights: err Δ {:.1e}, log σ Δ {:.1e}, curve off {off:.1e} of max|curve|",
+                cb.err - ca.err, cb.log_sigma - ca.log_sigma);
+            assert!((cb.err / ca.err - 1.0).abs() < 1e-12, "{case}: err {} vs {}", cb.err, ca.err);
+            assert!((cb.log_sigma - ca.log_sigma).abs() < 1e-12, "{case}: log σ {} vs {}", cb.log_sigma, ca.log_sigma);
+            assert!(off < 1e-12, "{case}: curve off by {off:.2e}");
         }
     }
 }
