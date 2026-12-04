@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.23.0rc2] — 2026-12-04
+
 ### Added
 
 - **`qgam_units="raw"`** (Rust: `QgamOpts { units: QgamUnits::Raw, .. }`;
@@ -108,6 +110,9 @@ is locked. Versions correspond to the published PyPI wheels.
   The IRLS and fREML iteration counts match bam's on every fixture, and so
   do φ, λ and the REML score: φ to within 3.8e-8 relative, λ to within 7e-8.
   The 3.8e-8 comes from the x2 term's λ on its flat ridge.
+  mgcv 1.9.3 handles tw()'s scale differently in bam and gives a different p
+  on the same data (1.29997, 1.29910 and 1.30487 on the three tw()
+  fixtures); gamrs follows 1.9.4.
   `estimate.theta` is now an `OuterSolver` (`outer::estimate_theta`) over a
   `ScoreDerivatives` (`score::estimate_theta`). Its gradient and Hessian are
   checked against finite differences, and the solve against mgcv's

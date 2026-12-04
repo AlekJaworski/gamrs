@@ -1,6 +1,6 @@
 [package]
 name = "gamrs"
-version = "0.23.0-rc.1"
+version = "0.23.0-rc.2"
 edition = "2021"
 description = "Generalised additive models in Rust; a reimplementation of R's mgcv"
 license = "MIT"
