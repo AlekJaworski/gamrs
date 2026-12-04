@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-04
+
 ### Added
 
 - **Weighted quantile (ELF) fits.** Prior weights on `Gam.fit(sample_weight=)`,
