@@ -31,6 +31,16 @@ from ._low_level import (
     TpsTerm,
     _term_to_tuple,
 )
+from ._options import (
+    check_gam_config,
+    check_gam_family_knobs,
+    checks_options,
+    predict_ci_rule,
+    predict_diff_rule,
+    predict_rule,
+    records_options,
+    reject_no_effect,
+)
 from ._stubs import GamSummary, TermContributions  # noqa: F401
 
 # The prefix every native Fellner-Schall refusal carries. Defined in
@@ -384,13 +394,24 @@ class Gam:
 
     Compatible with the v0.x ``mgcv_rust.Gam`` API surface; a textual
     substitution of ``from mgcv_rust import Gam`` → ``from gamrs import Gam``
-    is the intended migration path."""
+    is the intended migration path.
+
+    ``target``, ``min_points_to_save``, ``max_points_to_save`` and
+    ``consider_categorical`` are accepted for R GamFitter-style callers and
+    have no effect on the fit (``target`` is kept as a label and saved with
+    the model). An option that would do nothing in a given call, such as
+    ``tweedie_p`` on a gaussian fit, ``design`` next to ``terms=`` or a
+    non-canonical ``link``, raises ``ValueError``.
+
+    ``family="quantile"`` fits the ``tau`` quantile (default 0.5). Quantile
+    fits do not take ``sample_weight`` yet."""
 
     # ---- Class constants matching v0.x ------------------------------- #
     INTERCEPT = "__constant__"
 
     # -------------------------- Constructor --------------------------- #
 
+    @records_options
     def __init__(
         self,
         predictors: Optional[Sequence[str]] = None,
@@ -453,9 +474,18 @@ class Gam:
         self.tweedie_p = tweedie_p
         self.negbin_theta = negbin_theta
         self.r = int(r) if r is not None else None
-        # Quantile (ELF) config — set by gamrs._quantile.fit_quantile so the
-        # single Gam.fit lands at the right (τ, σ). Default None → native τ=0.5.
+        # Quantile (ELF) config: `tau=`, or set by gamrs._quantile.fit_quantile
+        # so the single Gam.fit lands at the right (τ, σ). None → native τ=0.5.
+        tau = kwargs.pop("tau", None)
+        check_gam_family_knobs(
+            family,
+            {"sigma2": sigma2, "tweedie_p": tweedie_p, "negbin_theta": negbin_theta, "tau": tau},
+        )
         self._elf_tau: Optional[float] = None
+        if tau is not None and family in ("quantile", "elf"):
+            if not 0.0 < float(tau) < 1.0:
+                raise ValueError(f"tau must be in (0, 1); got tau={tau}")
+            self._elf_tau = float(tau)
         self._elf_sigma: Optional[float] = None
         if family == "ocat" and self.r is None:
             raise ValueError(
@@ -484,13 +514,9 @@ class Gam:
         self._gamrs_family = gamrs_family
         self.link = link if link is not None else canonical_link
         if self.link != canonical_link:
-            warnings.warn(
-                f"gamrs currently uses the canonical link {canonical_link!r} for "
-                f"family={family!r}; the requested link={self.link!r} is ignored.",
-                UserWarning,
-                stacklevel=2,
+            reject_no_effect(
+                ["link"], f"gamrs fits family={family!r} with its canonical link {canonical_link!r}"
             )
-            self.link = canonical_link
 
         # df validation for tdist. mgcv scat() uses min.df=3 and the shape
         # transform θ₁ = log(ν − 3), so df must exceed 3.
@@ -543,50 +569,21 @@ class Gam:
         # When both are passed, terms= wins and the others are ignored.
         self.terms: Optional[list[Term]] = list(terms) if terms is not None else None
 
-        # API-compat knobs accepted from mgcv_rust source-compatible code
-        # but currently no-ops in gamrs. Warn once per Gam() construction so
-        # users aren't quietly mismatched against their mgcv expectations.
+        # Silently dropping a keyword is worse than rejecting it: it looks like
+        # it worked (`Gam(sigma2=...)` and `Gam(nu=...)` were once swallowed
+        # here, and a whole sweep of scat starts measured the same start).
         if self.discrete:
-            warnings.warn(
-                "discrete=True is accepted for mgcv_rust source compatibility "
-                "but is currently a no-op in gamrs — the dense PIRLS path is "
-                "already faster than mgcv_rust 0.23's discrete-binning path at "
-                "n ≤ 1M (see docs/perf.md). The fit will proceed without "
-                "discrete binning.",
-                UserWarning,
-                stacklevel=2,
+            reject_no_effect(
+                ["discrete"], "gamrs has no discrete-binning path; the dense fit is already fast"
             )
-        nthreads_arg = kwargs.pop("nthreads", None)
-        if nthreads_arg is not None:
-            warnings.warn(
-                f"nthreads={nthreads_arg!r} is accepted for mgcv_rust source "
-                "compatibility but gamrs doesn't expose a thread count "
-                "directly — set OPENBLAS_NUM_THREADS / MKL_NUM_THREADS in the "
-                "environment instead. The fit will proceed using whatever the "
-                "BLAS thread pool is currently configured for.",
-                UserWarning,
-                stacklevel=2,
-            )
-
-        # Forward-compat: stash any remaining unknown kwargs without
-        # erroring so a textual mgcv_rust → gamrs substitution doesn't
-        # blow up at construction time.
-        #
-        # But SAY SO. Silently discarding a keyword is worse than rejecting it:
-        # it looks like it worked. `Gam(sigma2=...)` and `Gam(nu=...)` were both
-        # swallowed here for months, and a whole round of scat start-sensitivity
-        # measurements was invalid as a result — every "sweep" was the same
-        # start repeated, and the contradiction against the Rust-side results
-        # got reported as a puzzle instead of a broken instrument.
+        reject_no_effect(
+            ["nthreads"] if kwargs.pop("nthreads", None) is not None else [],
+            "set OPENBLAS_NUM_THREADS / MKL_NUM_THREADS, or gamrs.set_blas_threads",
+        )
         if kwargs:
-            self._unknown_kwargs = kwargs
-            warnings.warn(
-                f"gamrs.Gam ignored unrecognised keyword(s): "
-                f"{sorted(kwargs)}. They are accepted for mgcv_rust source "
-                f"compatibility but have NO effect on the fit. For scat, the "
-                f"shape start is `df=` (ν) and `sigma2=` (σ²).",
-                UserWarning,
-                stacklevel=2,
+            raise TypeError(
+                f"Gam() got unexpected keyword argument(s) {sorted(kwargs)}. For "
+                "scat the shape start is df= (ν) and sigma2= (σ²); for a quantile, tau=."
             )
 
         # Filled at fit time:
@@ -777,7 +774,6 @@ class Gam:
                     )
 
         self._effective_predictors = list(cols)
-        self.warn_unused_pc_keys(cols)
         self.X = X_arr
         self.y = y_arr
 
@@ -808,6 +804,7 @@ class Gam:
             term_objs = self._guard_typed_terms(term_objs, X_arr, cols)
         else:
             term_objs = self._build_terms_from_columns(X_arr, cols)
+        check_gam_config(self, term_objs, cols)
 
         # All-parametric designs are fitted, not refused. With no smoothing
         # parameters there is nothing for the outer Newton to search over, so
@@ -975,17 +972,17 @@ class Gam:
         ):
             t = term_objs[0]
             if isinstance(t, CrTerm):
-                design, k_arg = "cr", t.k
+                design, k_arg = "cr", int(t.k)
             elif isinstance(t, CrStableTerm):
-                design, k_arg = "cr_stable", t.k
-            else:  # ReTerm
-                design, k_arg = "re", 2  # k unused for re; pass a placeholder
+                design, k_arg = "cr_stable", int(t.k)
+            else:  # ReTerm: no k
+                design, k_arg = "re", None
             self._fitted = _gamrs_native.fit(
                 self._gamrs_family,
-                x_2d,
+                np.ascontiguousarray(x_2d[:, :1]),
                 y_arr,
                 weights=self.sample_weight,
-                k=int(k_arg),
+                k=k_arg,
                 design=design,
                 **family_kw,
             )
@@ -1247,37 +1244,6 @@ class Gam:
         by_only = self.by_only_columns()
         return [p for p in self._effective_predictors or [] if p not in by_only]
 
-    def warn_unused_pc_keys(self, cols: Sequence[str]) -> None:
-        """Flag `term_pc_mapping` entries that reach no term. A key that
-        matches no predictor — a typo, a column dropped as constant, or the
-        `terms=` path where `pc` belongs on the term object — is a silent
-        no-op, which is the defect the mapping itself used to be."""
-        if not self.term_pc_mapping:
-            return
-        if self.terms is not None:
-            warnings.warn(
-                f"term_pc_mapping={sorted(self.term_pc_mapping)} is ignored "
-                "when terms= is passed: the typed-term path carries the point "
-                "constraint on the term itself, e.g. CrTerm('x', k=8, pc=0.0).",
-                UserWarning,
-                stacklevel=3,
-            )
-            return
-        unused = [name for name in self.term_pc_mapping if name not in cols]
-        if not unused:
-            return
-        dropped = [n for n in unused if n in self.dropped_predictors_]
-        reason = (
-            f" ({dropped} dropped as constant)" if dropped
-            else f" — fitted predictors are {list(cols)!r}"
-        )
-        warnings.warn(
-            f"term_pc_mapping key(s) {unused!r} match no fitted "
-            f"predictor{reason}; those point constraints have no effect.",
-            UserWarning,
-            stacklevel=3,
-        )
-
     def _build_terms_from_columns(
         self, X_arr: np.ndarray, cols: Sequence[str]
     ) -> list[Term]:
@@ -1300,11 +1266,9 @@ class Gam:
                     f"{pname!r} is a {basis!r} term."
                 )
             if term_cls is ParametricTerm:
-                warn_pc_unapplied(pname, pc, f"it is a {basis!r} term")
                 out.append(ParametricTerm(col=col_idx))
                 continue
             if term_cls is ReTerm:
-                warn_pc_unapplied(pname, pc, "it is an 're' term")
                 out.append(ReTerm(col=col_idx, by=by))
                 continue
             requested_k = int(self.term_k_mapping.get(pname, self.k_default))
@@ -1427,22 +1391,25 @@ class Gam:
             )
         return np.ascontiguousarray(X_arr, dtype=np.float64)
 
+    @checks_options(predict_rule)
     def predict(
         self,
         X: ArrayLike,
-        scale: str = "response",
+        scale: Optional[str] = None,
         type: Optional[str] = None,
     ) -> Union[np.ndarray, TermContributions]:
         """Predict on the requested scale. Drop-in for v0.x.
 
-        ``scale``: ``'response'`` (inv-linked), ``'link'`` (η), or
-        ``'deviation'`` (subset views only — η contribution of just the
+        ``scale``: ``'response'`` (inv-linked; the default), ``'link'`` (η),
+        or ``'deviation'`` (subset views only — η contribution of just the
         selected terms, intercept dropped).
 
         ``type='terms'`` returns per-term contributions as an
         ``(n_rows, n_terms)`` ndarray (intercept column dropped). Each
         column j is the η contribution of term j on the link scale.
         """
+        if scale is None:
+            scale = "response"
         f = self._require_fitted()
         if type not in (None, "terms"):
             raise ValueError(f"type must be None or 'terms', got {type!r}")
@@ -1486,6 +1453,8 @@ class Gam:
             return np.exp(eta)
         if link == "logit":
             return 1.0 / (1.0 + np.exp(-eta))
+        if link == "inverse":
+            return 1.0 / eta
         return eta  # identity
 
     def _apply_subset_mask(
@@ -1528,6 +1497,7 @@ class Gam:
                 out[:, start:end] = 0.0
         return out
 
+    @checks_options(predict_ci_rule)
     def predict_ci(
         self,
         X: ArrayLike,
@@ -1544,8 +1514,8 @@ class Gam:
         Default returns ``(mean, lo, hi)``; legacy ``alpha=`` returns
         ``(lo, hi)`` with a ``DeprecationWarning``. Computed via gamrs's
         cached vcov + Wald formula (closed-form, not posterior sampling
-        — ``n_samples`` / ``seed`` / ``predictor`` are accepted for
-        signature compat and ignored).
+        — passing ``n_samples`` / ``seed`` / ``predictor``, which would
+        have no effect, raises ``ValueError``).
         """
         f = self._require_fitted()
         if scale not in ("response", "link", "deviation"):
@@ -1610,6 +1580,7 @@ class Gam:
             return np.asarray(lo), np.asarray(hi)
         return np.asarray(mean), np.asarray(lo), np.asarray(hi)
 
+    @checks_options(predict_diff_rule)
     def predict_diff(
         self,
         from_X: ArrayLike,

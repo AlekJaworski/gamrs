@@ -66,17 +66,20 @@ class GAM:
     the native ``fit`` function plus light input coercion.
     """
 
-    __slots__ = ("_fitted", "family_name", "design", "k")
+    __slots__ = ("_fitted", "family_name", "design", "k", "k_given")
 
     def __init__(
         self,
         family: str = "gaussian",
         *,
-        k: int = 10,
+        k: Optional[int] = None,
         design: str = "cr",
     ) -> None:
         self.family_name = family
-        self.k = int(k)
+        # The native fit warns about a k it cannot use (design="re"), so only
+        # a k the caller chose is passed on.
+        self.k_given = k is not None
+        self.k = int(k) if k is not None else 10
         self.design = design
         self._fitted: Optional[Any] = None
 
@@ -110,7 +113,7 @@ class GAM:
             x_arr,
             y_arr,
             weights=w_arr,
-            k=int(k if k is not None else self.k),
+            k=int(k) if k is not None else (self.k if self.k_given else None),
             design=design if design is not None else self.design,
             **family_kwargs,
         )

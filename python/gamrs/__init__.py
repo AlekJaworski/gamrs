@@ -29,7 +29,7 @@ Plus 1-1 names matching v0.x's exports:
   name doesn't blow up at import time.
 
 The native PyO3 module is :mod:`gamrs._gamrs_native` with:
-- ``fit(family_name, x, y, weights=None, k=10, design='cr', ...)`` →
+- ``fit(family_name, x, y, weights=None, k=None, design='cr', ...)`` →
   :class:`gamrs._gamrs_native.FittedGam`.
 - :class:`gamrs._gamrs_native.FittedGam` exposing ``beta``, ``rho``,
   ``scale``, ``edf_total``, ``n_iters``, ``converged``, ``reml_value``

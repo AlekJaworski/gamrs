@@ -7,6 +7,67 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`Gam(family="quantile", tau=0.9)` fits the 0.9 quantile.** `tau` used to
+  land in the unrecognised-keyword bin, with a generic warning, and the fit
+  was the median.
+- **Weighted quantile fits raise.** `sample_weight` / `weights` on any
+  quantile (ELF) fit (`Gam.fit`, `GAM.fit`, `fit_additive`, the native fits,
+  and Rust callers of the ELF driver and `ArmijoElfInner`) used to be
+  ignored without a word. They are refused with "weighted quantile (ELF)
+  fits are not supported yet".
+- `fit_quantile(sigma=-0.1)` (and a negative `elf_sigma` / `elf_lambda` on the
+  native fits) raises. It used to fall back to the data-derived σ while
+  `sigma_` reported the negative value.
+- The CV σ search no longer reads every error as a +inf loss. A fold that
+  fails numerically still scores +inf, but a bad design or argument is
+  raised, and a search where every fit failed raises instead of returning an
+  arbitrary σ.
+- `predict(scale="response")` on a subset view of a `family="Gamma"` model
+  applies the inverse link. It used to return η.
+- The native `fit` refuses an `x` with more than one column. It read column 0
+  and dropped the rest.
+
+### Changed — breaking
+
+Options that would have no effect in a call now raise instead of being
+ignored (unknown keywords to `Gam` raise `TypeError`, the rest `ValueError`
+naming the option and why it does nothing there). Only options the caller
+passed are checked, so defaults never raise.
+
+- Family options for another family: `Gam(sigma2=, tweedie_p=, negbin_theta=,
+  tau=)`, and `theta` / `nu` / `sigma2` / `tweedie_p` / `tweedie_phi` / `r` /
+  `tau` / `elf_sigma` / `elf_lambda` on the native `fit` / `fit_additive`
+  (and so `GAM.fit` and `gamrs.fit_additive`). `tweedie_phi` under `bam=True`.
+- `k` with `design="re"` (native `fit`, `GAM`).
+- `fit_quantile`: `K_folds` / `brent_bracket` / `seed` / `xatol` when σ is
+  fixed, `"qgam"` or set by `preset="fast_oos"`; `coverage_calibrate=False`
+  with a preset; `k` / `design` with `terms=` (also `tune_quantile_sigma`,
+  whose `info["k"]` is now None there).
+- `fit_quantile_lss` `k` / `design` / `k_scale` and `fit_gaulss` `k` /
+  `k_scale` when explicit terms replace them.
+- `predict(type="terms", scale=...)` with a scale other than `"link"`;
+  `predict_ci(predictor=, n_samples=, seed=)`; `predict_diff(n_samples=,
+  seed=)`. `predict`'s `scale` default is now `None` (= `"response"`).
+- `Gam` with `terms=`: `design`, `k_default`, `predictor_basis_map`,
+  `term_pc_mapping`, and, unless auto-k runs, `min_k`, `k_cap_offset`,
+  `term_k_mapping`.
+- `k_index_margin`, `max_k_auto`, `auto_k_max_iter`, `knots_increase_ratio`
+  when auto-k does not run (`auto_k=False`, or no CR smooth to grow).
+- `term_k_mapping` / `term_pc_mapping` / `predictor_basis_map` keys that
+  match no column (or a column dropped as constant), and `term_k_mapping` /
+  `term_pc_mapping` entries for a `re` or parametric column.
+- `Gam(link=)` other than the family's canonical link, `discrete=True`,
+  `nthreads=`, and unrecognised keywords: they used to warn and be ignored.
+
+Unchanged: `target`, `min_points_to_save`, `max_points_to_save` and
+`consider_categorical` stay accepted, as documented no-ops for R
+GamFitter-style callers. `method="efs"` and `method="fREML"` still warn and
+fit by REML where their optimiser does not cover the model, and a
+`term_pc_mapping` entry on a column the data demote to a parametric term
+still warns.
+
 ## [0.22.0] — 2026-12-04
 
 ### Added

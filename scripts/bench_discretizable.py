@@ -47,7 +47,7 @@ def time_fit(engine_module, x, y, **kwargs):
     best = float("inf")
     for _ in range(RUNS):
         t0 = time.perf_counter()
-        gam = engine_module.Gam(predictors=["x"], target="y", family="gaussian", k=20, **kwargs)
+        gam = engine_module.Gam(predictors=["x"], target="y", family="gaussian", k_default=20, **kwargs)
         gam.fit(df, df["y"])
         dt = (time.perf_counter() - t0) * 1000.0
         if dt < best:

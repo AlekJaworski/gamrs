@@ -108,7 +108,7 @@ def test_pc_on_the_typed_term_path_and_the_mapping_that_never_applies():
 
     # term_pc_mapping is a predictors=-path knob; on the terms= path the pc
     # belongs on the term, so the mapping would silently do nothing.
-    with pytest.warns(UserWarning, match="term_pc_mapping.*is ignored"):
+    with pytest.raises(ValueError, match="term_pc_mapping= has no effect"):
         gamrs.Gam(
             predictors=PREDICTORS,
             terms=[gamrs.CrTerm("gla", k=6), gamrs.CrTerm("concessions", k=3)],
@@ -116,7 +116,7 @@ def test_pc_on_the_typed_term_path_and_the_mapping_that_never_applies():
         ).fit(X, y)
 
     # A key that names no fitted predictor is the same silent no-op.
-    with pytest.warns(UserWarning, match="match no fitted predictor"):
+    with pytest.raises(ValueError, match="matches no column"):
         fit(X, y, {"concesions": 0.0})
 
 
@@ -203,19 +203,17 @@ def test_pc_on_a_smooth_leaves_the_parametric_term_alone():
 
 def test_pc_on_a_declared_parametric_term_is_refused_on_both_paths():
     """A parametric term has no centering constraint to replace, so there is nothing for a pc to do
-    to it — mgcv has no pc for parametric terms either. Refused out loud on the
-    `predictor_basis_map` path and on the typed-term path, and the rest of the fit still stands.
+    to it — mgcv has no pc for parametric terms either. Refused with an error on the
+    `predictor_basis_map` path and on the typed-term path.
     """
     X, y = mixed_sample()
-    with pytest.warns(UserWarning, match="is NOT applied"):
-        refused = mixed_fit(X, y, {"flag": 0.0})
-    assert np.isfinite(refused.predict(X)).all()
-    assert abs(float(coef_of(refused, "flag")[0])) > 1000.0, "the term still fits, it just has no pc"
+    with pytest.raises(ValueError, match=r"term_pc_mapping\['flag'\].*'parametric' term"):
+        mixed_fit(X, y, {"flag": 0.0})
 
     # ParametricTerm has no `pc` field at all, so the typed path cannot express it — the mapping is
     # the only way to ask, and on the terms= path the mapping itself is the thing that is ignored.
     assert not hasattr(gamrs.ParametricTerm("flag"), "pc")
-    with pytest.warns(UserWarning, match="term_pc_mapping.*is ignored"):
+    with pytest.raises(ValueError, match="term_pc_mapping= has no effect"):
         gamrs.Gam(
             predictors=MIXED,
             terms=[

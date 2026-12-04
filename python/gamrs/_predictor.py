@@ -103,55 +103,21 @@ class GamPredictor:
 
     # ------------------------------ Predict ------------------------------- #
 
-    def predict(
-        self,
-        X: ArrayLike,
-        scale: str = "response",
-        type: Any = None,
-    ) -> Union[np.ndarray, TermContributions]:
+    # Forward the caller's arguments as given, so Gam sees which options
+    # were passed (a forwarded default would read as passed).
+    def predict(self, X: ArrayLike, *args: Any, **kwargs: Any) -> Union[np.ndarray, TermContributions]:
         """Delegates to :meth:`Gam.predict`."""
-        return self._gam.predict(X, scale=scale, type=type)
+        return self._gam.predict(X, *args, **kwargs)
 
-    def predict_ci(
-        self,
-        X: ArrayLike,
-        alpha: Any = None,
-        n_samples: int = 1000,
-        predictor: Any = None,
-        seed: int = 42,
-        *,
-        level: float = 0.95,
-        scale: str = "response",
-    ) -> tuple:
+    def predict_ci(self, X: ArrayLike, *args: Any, **kwargs: Any) -> tuple:
         """Delegates to :meth:`Gam.predict_ci`."""
-        return self._gam.predict_ci(
-            X,
-            alpha=alpha,
-            n_samples=n_samples,
-            predictor=predictor,
-            seed=seed,
-            level=level,
-            scale=scale,
-        )
+        return self._gam.predict_ci(X, *args, **kwargs)
 
     def predict_diff(
-        self,
-        from_X: ArrayLike,
-        to_X: ArrayLike,
-        level: Any = None,
-        broadcast: str = "none",
-        n_samples: int = 1000,
-        seed: int = 42,
+        self, from_X: ArrayLike, to_X: ArrayLike, *args: Any, **kwargs: Any
     ) -> Union[np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Delegates to :meth:`Gam.predict_diff`."""
-        return self._gam.predict_diff(
-            from_X,
-            to_X,
-            level=level,
-            broadcast=broadcast,
-            n_samples=n_samples,
-            seed=seed,
-        )
+        return self._gam.predict_diff(from_X, to_X, *args, **kwargs)
 
     # ---------------------------- Persistence ----------------------------- #
 

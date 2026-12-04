@@ -270,22 +270,13 @@ def test_high_level_gam_smoke(toy_gaussian):
     assert g.edf_total_ > 1.0
 
 
-def test_discrete_true_emits_warning(rng):
-    """discrete=True is a no-op for API compat; warns to keep users from
-    silently mismatching their mgcv expectations."""
-    x = rng.uniform(0, 1, 100)
-    y = x + rng.normal(0, 0.1, 100)
-    with pytest.warns(UserWarning, match="discrete=True is accepted"):
-        gamrs.Gam(family="gaussian", discrete=True).fit(x, y)
-
-
-def test_nthreads_emits_warning(rng):
-    """nthreads is accepted for source compat but routes through the BLAS
-    env vars in gamrs; warn so users aren't surprised it's a no-op."""
-    x = rng.uniform(0, 1, 100)
-    y = x + rng.normal(0, 0.1, 100)
-    with pytest.warns(UserWarning, match="nthreads=4"):
-        gamrs.Gam(family="gaussian", nthreads=4).fit(x, y)
+def test_discrete_and_nthreads_are_refused():
+    """Neither does anything in gamrs, so passing one is an error, not a
+    silently mismatched mgcv expectation."""
+    with pytest.raises(ValueError, match="discrete= has no effect"):
+        gamrs.Gam(family="gaussian", discrete=True)
+    with pytest.raises(ValueError, match="nthreads= has no effect"):
+        gamrs.Gam(family="gaussian", nthreads=4)
 
 
 def test_constant_column_auto_dropped(rng):

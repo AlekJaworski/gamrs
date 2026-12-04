@@ -47,6 +47,16 @@ from . import _gamrs_native
 from ._coerce import to_1d_array, to_2d_with_columns
 from ._fitter import Gam, _resolve_term_cols
 from ._low_level import CrStableTerm, CrTerm, TeTerm, _term_to_tuple
+from ._options import (
+    checks_options,
+    fit_quantile_lss_rule,
+    fit_quantile_rule,
+    tune_quantile_sigma_rule,
+)
+
+# A fold fit that fails numerically scores +inf at that σ; any other error
+# (a bad design, a bad argument) is the caller's and is raised.
+NUMERICAL_FAILURES = (RuntimeError, ArithmeticError, np.linalg.LinAlgError)
 
 
 def _pinball(y: np.ndarray, y_pred: np.ndarray, tau: float) -> float:
@@ -215,8 +225,8 @@ def _cv_loss_at_sigma(
     design: str,
     terms: Optional[Sequence[Any]] = None,
 ) -> float:
-    """K-fold mean pinball loss at the given σ. Folds that fail to fit
-    or produce NaN predictions contribute ``+inf``.
+    """K-fold mean pinball loss at the given σ. Folds that fail
+    numerically or produce NaN predictions contribute ``+inf``.
     """
     losses: list[float] = []
     for test_idx, train_idx in folds:
@@ -232,13 +242,14 @@ def _cv_loss_at_sigma(
                 losses.append(np.inf)
                 continue
             losses.append(_pinball(y[test_idx], y_pred, tau))
-        except Exception:
+        except NUMERICAL_FAILURES:
             losses.append(np.inf)
     if not losses:
         return float("inf")
     return float(np.mean(losses))
 
 
+@checks_options(tune_quantile_sigma_rule)
 def tune_quantile_sigma(
     X: Any,
     y: Any,
@@ -329,6 +340,11 @@ def tune_quantile_sigma(
         method="bounded",
         options={"xatol": float(xatol)},
     )
+    if not np.isfinite(result.fun):
+        raise RuntimeError(
+            "tune_quantile_sigma: every CV fold fit failed at every σ tried "
+            f"(log σ in [{lo:.3g}, {hi:.3g}]); no σ could be chosen."
+        )
     sigma_hat = float(np.exp(result.x))
     info: dict[str, Any] = {
         "sigma": sigma_hat,
@@ -338,11 +354,12 @@ def tune_quantile_sigma(
         "n_folds": int(K_folds),
         "bracket_log_sigma": (lo, hi),
         "tau": float(tau),
-        "k": int(k),
+        "k": None if terms is not None else int(k),
     }
     return sigma_hat, info
 
 
+@checks_options(fit_quantile_rule)
 def fit_quantile(
     X: Any,
     y: Any,
@@ -380,7 +397,8 @@ def fit_quantile(
       seed: RNG seed for fold construction.
       xatol: Brent tolerance on ``log σ`` (default 0.05).
       sigma: if given, skip CV and fit at this σ directly (escape hatch
-        for callers that already have a tuned σ̂). ``"qgam"`` calibrates σ
+        for callers that already have a tuned σ̂; ``0.0`` derives σ from the
+        data, a negative σ raises). ``"qgam"`` calibrates σ
         as ``qgam::qgam`` does by default (qgam 2.0.0 ``tuneLearnFast``,
         GCV.Cp pilot), in Rust; ``K_folds`` / ``brent_bracket`` / ``seed`` /
         ``xatol`` do not apply, and the calibration is on
@@ -483,13 +501,13 @@ def fit_quantile(
             X,
             y,
             tau=tau,
-            k=k,
             K_folds=K_folds,
             brent_bracket=brent_bracket,
-            design=design,
             seed=seed,
             xatol=xatol,
             terms=resolved_terms,
+            # k / design mean nothing next to terms, and would warn.
+            **({"k": k, "design": design} if resolved_terms is None else {}),
         )
 
     # Build + fit the Gam ONCE at the target (τ, σ). We plumb τ/σ through the
@@ -643,6 +661,7 @@ class QuantileLSSFit:
         return self.predict_quantile(X, tau)
 
 
+@checks_options(fit_quantile_lss_rule)
 def fit_quantile_lss(
     X: Any,
     y: Any,

@@ -51,5 +51,6 @@ g.fit_stats_
 
 ## `discrete=` and `nthreads=`
 
-Both are accepted, for code written against `mgcv_rust`, and ignored with a
-warning. Use the environment variables above to control threads.
+Neither does anything in gamrs, so `discrete=True` and `nthreads=` raise
+`ValueError`. Use the environment variables above (or
+`gamrs.set_blas_threads`) to control threads.

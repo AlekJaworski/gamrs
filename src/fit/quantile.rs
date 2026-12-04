@@ -195,6 +195,18 @@ pub(crate) fn check_tau(tau: f64) -> Result<()> {
     )))
 }
 
+/// σ and λ are positive, or 0 to have them derived from the data.
+fn check_elf_scale(sigma: f64, lambda: f64) -> Result<()> {
+    for (name, v) in [("sigma", sigma), ("lambda", lambda)] {
+        if !(v >= 0.0 && v.is_finite()) {
+            return Err(GamrsError::InvalidParameter(format!(
+                "quantile (ELF) {name} must be > 0, or 0 to derive it from the data; got {v}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// ELF (quantile) driver. `tau`, `init_sigma`, `init_lambda` are read
 /// off `family.loss` at the canonical dispatch site.
 pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
@@ -207,6 +219,8 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     init_lambda: f64,
 ) -> Result<FittedGam> {
     check_tau(tau)?;
+    crate::inner::armijo::reject_prior_weights(prior_weights.is_some())?;
+    check_elf_scale(init_sigma, init_lambda)?;
 
     // Fit in units of sd(y). The ELF working weights scale as 1/y², so in raw
     // units the optimal λ moves by 1/c² when y is multiplied by c, while the

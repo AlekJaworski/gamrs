@@ -51,10 +51,8 @@ pub struct ArmijoElfInner<S: LinearSolver = CholeskySolver> {
     /// smoothing parameter), and the Armijo objective penalises with that
     /// `s_total` — so the loop below is term-count agnostic.
     pub s_list: Vec<Array2<f64>>,
-    /// Family carries (τ, σ, λ). `prior_weights` are NOT folded into the
-    /// per-obs ELF weights — qgam's pinball loss doesn't have a natural
-    /// "prior weight" interpretation; the field is kept for API consistency
-    /// only and currently ignored.
+    /// Family carries (τ, σ, λ). Weighted quantile fits are not supported
+    /// yet: `fit` refuses `prior_weights` rather than ignore them.
     pub family: Family<ElfLoss, IdentityLink, ElfVariance>,
     pub opts: ArmijoElfOpts,
     /// Warm-start β. When supplied, skips the Gaussian-init linear solves
@@ -83,6 +81,19 @@ impl Default for ArmijoElfOpts {
     }
 }
 
+/// Weighted quantile (ELF) fits are not supported yet; refusing the weights
+/// beats fitting as if they were all 1.
+pub(crate) fn reject_prior_weights(weighted: bool) -> Result<()> {
+    if weighted {
+        return Err(GamrsError::InvalidParameter(
+            "weighted quantile (ELF) fits are not supported yet: prior weights would be \
+             ignored. Fit without weights."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
     type Fit = GaussianInnerFit<S>;
 
@@ -94,6 +105,7 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
             rho.len(),
             self.s_list.len()
         );
+        reject_prior_weights(self.prior_weights.is_some())?;
         let s_total = crate::design::combined_s(&self.s_list, rho, self.x_design.ncols());
         self.armijo_loop(s_total)
     }
@@ -332,8 +344,6 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
                 S::factorize(a_final)?
             }
         };
-
-        let _ = self.prior_weights.as_ref();
 
         // `W = s(1−s)/(λσ)` with `s = sigmoid((y−η)/λ)`, so
         // `∂W/∂η = −(1−2s)·s(1−s)/(λ²σ)` (qgam's `Dmu3 / 2`).

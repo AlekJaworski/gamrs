@@ -9,7 +9,7 @@
 //!
 //! Surface (mirrors v0.x's `mgcv_rust.GAM` shape where it makes sense):
 //!
-//! - `fit(family_name, x, y, weights=None, k=10, design="cr")` →
+//! - `fit(family_name, x, y, weights=None, k=None, design="cr")` →
 //!   `PyFittedGam`.
 //! - `PyFittedGam` exposes `beta`, `rho`, `scale`, `edf_total`,
 //!   `n_iters`, `converged`, `reml_value` as getters; `predict(x)`,
@@ -36,6 +36,12 @@ use crate::family::{
     quasipoisson_log, tdist_identity, tweedie_log, tweedie_log_fixed_p,
 };
 use crate::fit::{scat_response_scale, FamilyFit, FittedGam, PredictScale};
+
+mod options;
+use options::{family_kwargs_passed, reject_no_effect, reject_unused_family_kwargs};
+
+/// The basis dimension of `fit` when none is passed.
+const DEFAULT_K: usize = 10;
 
 /// scat's default starting ν — mgcv's `scat()$preinitialize`, `Theta[1] = 1.5`
 /// on `log(ν − min.df)`, i.e. `ν = 3 + e^1.5`.
@@ -1086,14 +1092,15 @@ where
 /// - `"elf"` / `"quantile"` → `elf_identity(tau=0.5, sigma=0, lambda=0)`
 ///   (auto-tuned warm start).
 ///
-/// `design` accepts `"cr"` (default), `"re"`, or `"cr_stable"`.
+/// `design` accepts `"cr"` (default), `"re"`, or `"cr_stable"`. `x` has
+/// one column. `k` defaults to 10; `"re"` has no `k`.
 #[pyfunction]
 #[pyo3(signature = (
     family_name,
     x,
     y,
     weights=None,
-    k=10,
+    k=None,
     design="cr",
     theta=None,
     nu=None,
@@ -1111,7 +1118,7 @@ fn fit<'py>(
     x: PyReadonlyArray2<'py, f64>,
     y: PyReadonlyArray1<'py, f64>,
     weights: Option<PyReadonlyArray1<'py, f64>>,
-    k: usize,
+    k: Option<usize>,
     design: &str,
     theta: Option<f64>,
     nu: Option<f64>,
@@ -1123,6 +1130,24 @@ fn fit<'py>(
     elf_sigma: Option<f64>,
     elf_lambda: Option<f64>,
 ) -> PyResult<PyFittedGam> {
+    // The single-smooth designs read column 0; more columns would be dropped.
+    if x.as_array().ncols() != 1 {
+        return Err(PyValueError::new_err(format!(
+            "fit takes one predictor column; x has {}. Use fit_additive with one term per column.",
+            x.as_array().ncols()
+        )));
+    }
+    reject_unused_family_kwargs(
+        py,
+        family_name,
+        &family_kwargs_passed(
+            theta, nu, sigma2, tweedie_p, tweedie_phi, r, tau, elf_sigma, elf_lambda,
+        ),
+    )?;
+    if design == "re" && k.is_some() {
+        reject_no_effect(py, &["k"], "design=\"re\" has no basis dimension")?;
+    }
+    let k = k.unwrap_or(DEFAULT_K);
     // Copy the numpy inputs into owned Rust arrays so the per-family dispatch
     // can release the GIL during the solve (see `fit_dispatch_design`) without
     // aliasing the live numpy buffers. The copy is O(n·p), negligible next to
@@ -1633,6 +1658,13 @@ fn fit_additive<'py>(
         terms: build_term_specs(&terms)?,
         select,
     };
+    reject_unused_family_kwargs(
+        py,
+        family_name,
+        &family_kwargs_passed(
+            theta, nu, sigma2, tweedie_p, tweedie_phi, r, tau, elf_sigma, elf_lambda,
+        ),
+    )?;
 
     if bam {
         if theta.is_some() || nu.is_some() || sigma2.is_some() {
@@ -1649,6 +1681,9 @@ fn fit_additive<'py>(
             return Err(PyValueError::new_err(format!(
                 "tweedie fixed p must be in (1, 2); got tweedie_p={p}"
             )));
+        }
+        if tweedie_phi.is_some() && matches!(family_name, "tweedie" | "tw") {
+            reject_no_effect(py, &["tweedie_phi"], "under bam the Tweedie scale always starts at 1")?;
         }
         let design = Additive {
             terms: term_specs.terms,

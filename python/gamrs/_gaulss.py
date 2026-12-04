@@ -24,6 +24,7 @@ from . import _gamrs_native
 from ._coerce import to_1d_array, to_2d_with_columns
 from ._fitter import _resolve_term_cols
 from ._low_level import CrTerm, _term_to_tuple
+from ._options import checks_options, fit_gaulss_rule
 from ._quantile import _halve_term_k
 
 
@@ -74,6 +75,7 @@ class GaulssFit:
         return self.predict_quantile(X, tau)
 
 
+@checks_options(fit_gaulss_rule)
 def fit_gaulss(
     X: Any,
     y: Any,

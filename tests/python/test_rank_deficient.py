@@ -53,7 +53,8 @@ def complementary_baths(seed: int) -> tuple[pd.DataFrame, np.ndarray]:
 def fit(X, y, **kw):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        g = gamrs.Gam(**{**KW, **kw}).fit(X, y)
+        # terms= replaces the per-column options, which would then raise.
+        g = gamrs.Gam(**(kw if "terms" in kw else {**KW, **kw})).fit(X, y)
     return g, [str(w.message) for w in caught if "rank deficient" in str(w.message)]
 
 
@@ -91,7 +92,7 @@ def test_other_families_fit(family):
     y = (y > 0).astype(float) if family == "binomial" else np.exp(y) if family == "poisson" else y
     if family == "poisson":
         y = np.random.default_rng(0).poisson(y).astype(float)
-    g, _ = fit(X, y, family=family)
+    g, _ = fit(X, y, family=family, term_k_mapping=None)  # no quality/condition columns here
     assert g.aliased_ == ["has_docks"]
     assert np.isfinite(g.predict(X)).all()
 
