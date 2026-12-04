@@ -41,6 +41,44 @@ is locked. Versions correspond to the published PyPI wheels.
   All-one weights reproduce the unweighted fits (the ELF fit bit for bit; the
   qgam calibration to 3e-13 in log σ).
 
+### Changed
+
+- **`Gam(auto_k=True)` grows k by mgcv's `k.check` index.** Its k-index
+  is now k.check's own: the family's deviance residuals (`residuals.gam`'s
+  default, prior weights in), ordered by the smooth's covariate,
+  `mean(diff(r)²) / 2 / mean(r²)`. For a non-Gaussian family it used to read
+  `y − η`, response minus link-scale predictor, and divide by `Var(r)`. On the
+  R reference fits the new index equals k.check's to 1e-12 at mgcv's fit and
+  to 2e-8 at gamrs's own; `k'` matches exactly and edf to 2e-7. On 40
+  non-Gaussian smooths (poisson, Gamma(log), binomial, nb, tw; n 500–3000) at
+  k=10 the old index was up to 0.53 away from k.check's (a binomial smooth:
+  0.44 against 0.97), and its under-fitted verdict (index < 0.95) agreed with
+  k.check's for 19 of them; it now agrees for all 40. gamrs uses every row
+  and computes no p-value, where k.check subsamples 5000 rows and runs a
+  shuffle test.
+
+  A smooth now grows (by `ceil(knots_increase_ratio·k)`, same caps and
+  `auto_k_max_iter`) only when its index is below `1 - k_index_margin` **and**
+  its edf is above 0.8 of k.check's `k'`, mgcv's own reading of a low index
+  ("especially if the reported edf is close to k'"). A smooth whose last
+  growth raised its index by less than 0.01 grows no further. The index alone
+  does not do: Poisson deviance residuals have a nonzero mean, which holds it
+  under 0.95 at any k, and a 2-smooth Poisson fit at n = 3000 (edf 6.4 and 2.3
+  of 9) grew both smooths to 50 in 400 ms; it now stays at k=10 in one pass,
+  19 ms. On the 48 benchmark smooths 18 grow, all of them with edf 7.7–9.0 of
+  9 at k=10, and each took up the larger basis (edf up by 2.4–4.9). 0.23.0
+  grew 27, 9 of them with edf under 0.8·k'. Median auto_k fit time per family
+  against 0.23.0: binomial 5 ms (was 135), Gamma 8 (94), poisson 11 (54),
+  gaussian 6 (8), tw 54 (62), nb 26 (16; it now grows its wiggly smooths).
+  `auto_k_trace_` gains k.check's `k_prime` and `edf` columns. **Fitted
+  models change** for non-Gaussian and weighted `auto_k` fits; unweighted
+  Gaussian fits are unchanged. ocat and elf keep `y − η`. The native `deviance_residuals` and
+  `Gam.k_check_residuals` expose the residuals.
+
+  The R GamFitter-style k loop never changes k: it grows a smooth when
+  `edf − 2 > k'`, and a smooth's edf is at most its coefficient count `k'`.
+  `auto_k=False` reproduces it; `auto_k=True` is mgcv's k.check verdict.
+
 ### Fixed
 
 - **Gaussian REML fits with zero prior weights** counted the zero-weight rows
