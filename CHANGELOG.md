@@ -7,9 +7,65 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
-## [0.23.0rc2] — 2026-12-04
+## [0.22.0] — 2026-12-04
 
 ### Added
+
+- **`fit_quantile(sigma="qgam")` and `gamrs::fit_quantile_qgam`: the ELF
+  learning rate σ chosen as `qgam::qgam()` chooses it by default** (qgam
+  2.0.0 `tuneLearnFast` with the `calFast` loss). A Gaussian pilot sets
+  the loss smoothness `err` from a SHASH fit to its residuals; Brent, inside
+  qgam's bracket expansion, minimises the calibration loss over log σ. The
+  Brent searches are `OuterSolver`s (`Brent`, `BracketedBrent`) and the loss
+  is a `ScoreDerivatives`, so there is no separate engine. With the 5-fold CV
+  σ the curve was 0.5–3.9% from qgam's on five real datasets (n ≈ 2000, qu
+  0.1 and 0.98) and 18% on a 4-smooth `k = 5` model; the parity this release
+  reaches is in the tables below.
+  Differences from qgam, on purpose: the pilot is REML (qgam's default is
+  GCV.Cp); the SHASH fit is solved to convergence; each loss evaluation keeps
+  the lower-REML of a cold and a warm ELF fit, where qgam's warm start alone
+  can stop on a REML plateau and the loss jumps by a few percent.
+- `special::pnorm` / `special::qnorm`, R's algorithms.
+
+- **`qgam_version="1.3.4"`** (Rust: `QgamVersion::V1_3_4`) follows qgam
+  1.3.4's calibration where it differs from 2.0.0: the starting coefficients
+  (the pilot moved by the τ-quantile of its residuals), `err`'s degrees of
+  freedom (no intercept), the sandwich loss's inverses, its cold starts and
+  a cold final fit. Gaps to qgam 1.3.4 are in the table above; with the
+  2.0.0 path they were 0.1–1.5%. Fixtures for both releases and both pilots
+  are in `tests/fixtures/qgam*`.
+- **A fixed log σ** (Rust: `QgamOpts { log_sigma: Some(..), .. }`; the
+  `fit_quantile_qgam` binding's `log_sigma`) is qgam's `lsig`: the
+  calibration is skipped and the ELF fit made there.
+- **Tweedie under `method="fREML"` runs mgcv's `bam`** instead of warning
+  and fitting by REML: `tw()` (`tweedie_p=None`) and `Tweedie(p)`
+  (`tweedie_p=p`). bam does not estimate p by REML. Between working fits its
+  `estimate.theta` maximises the Tweedie likelihood in p at the current
+  mean: for the first three updates jointly with φ (which only starts fREML's
+  scale), and after that at fREML's own φ. That fREML φ is Pearson-like, so p
+  lands somewhere else than with gam's joint REML over (λ, φ, p). On a
+  production-style model bam's p was 1.29692 and gamrs's REML p 1.33835.
+  Against `bam(family = tw(), method = "fREML")` (mgcv 1.9.4,
+  `scripts/r/gen_bam_tw_fixtures.R`):
+
+  | Data | p, bam | \|Δp\| to bam | max curve gap | p, gam REML |
+  |---|---|---|---|---|
+  | 1 smooth, n = 3000 | 1.29764 | 9e-11 | 1e-10% | 1.30048 |
+  | 3 smooths, n = 4000 | 1.29693 | 1.3e-10 | 6e-7% | 1.29975 |
+  | 2 smooths, prior weights, n = 3000 | 1.34823 | 1.3e-10 | 6e-10% | 1.30553 |
+  | `Tweedie(p = 1.3)`, 3 smooths, n = 4000 | (fixed) | — | 4e-12% | (fixed) |
+
+  The IRLS and fREML iteration counts match bam's on every fixture, and so
+  do φ, λ and the REML score: φ to within 3.8e-8 relative, λ to within 7e-8.
+  The 3.8e-8 comes from the x2 term's λ on its flat ridge.
+  mgcv 1.9.3 handles tw()'s scale differently in bam and gives a different p
+  on the same data (1.29997, 1.29910 and 1.30487 on the three tw()
+  fixtures); gamrs follows 1.9.4.
+  `estimate.theta` is now an `OuterSolver` (`outer::estimate_theta`) over a
+  `ScoreDerivatives` (`score::estimate_theta`). Its gradient and Hessian are
+  checked against finite differences, and the solve against mgcv's
+  `estimate.theta` (to 1e-8, with φ estimated and with φ fixed). The bam path
+  covers non-discrete bam only; `discrete = TRUE` takes a different iteration.
 
 - **`qgam_units="raw"`** (Rust: `QgamOpts { units: QgamUnits::Raw, .. }`;
   the `fit_quantile_qgam` binding's `units="raw"`)
@@ -29,12 +85,10 @@ is locked. Versions correspond to the published PyPI wheels.
   | 4-smooth `k = 5`, qu 0.95 | ≤ 0.0004% (≤ 0.045%) | ≤ 0.0004% (≤ 0.050%) |
   | 2-smooth `k = 5`, qu 0.95 | ≤ 0.00015% (≤ 0.0022%) | ≤ 0.00013% (≤ 0.0024%) |
 
-## [0.23.0rc1] — 2026-12-04
-
 ### Changed
 
-- **`fit_quantile(sigma="qgam")` now fits qgam's default pilot**, mgcv's
-  GCV.Cp, where 0.22.0 used REML. `qgam_pilot="REML"` (Rust:
+- **The qgam pilot is qgam's default**, mgcv's GCV.Cp (the 0.22.0rc1
+  pre-release used REML). `qgam_pilot="REML"` (Rust:
   `QgamOpts { pilot: QgamPilot::Reml, .. }`) is qgam's
   `argGam = list(method = "REML")`. The GCV score is a Gaussian
   `ScoreDerivatives` (analytic gradient and Hessian, checked against finite
@@ -77,47 +131,9 @@ is locked. Versions correspond to the published PyPI wheels.
 - `gamrs::fit_quantile_qgam_with(design, x, y, tau, QgamOpts)` takes the
   qgam release and the pilot; `fit_quantile_qgam` keeps `qgam()`'s defaults.
 
-### Added
-
-- **`qgam_version="1.3.4"`** (Rust: `QgamVersion::V1_3_4`) follows qgam
-  1.3.4's calibration where it differs from 2.0.0: the starting coefficients
-  (the pilot moved by the τ-quantile of its residuals), `err`'s degrees of
-  freedom (no intercept), the sandwich loss's inverses, its cold starts and
-  a cold final fit. Gaps to qgam 1.3.4 are in the table above; with the
-  2.0.0 path they were 0.1–1.5%. Fixtures for both releases and both pilots
-  are in `tests/fixtures/qgam*`.
-- **A fixed log σ** (Rust: `QgamOpts { log_sigma: Some(..), .. }`; the
-  `fit_quantile_qgam` binding's `log_sigma`) is qgam's `lsig`: the
-  calibration is skipped and the ELF fit made there.
-- **Tweedie under `method="fREML"` runs mgcv's `bam`** instead of warning
-  and fitting by REML: `tw()` (`tweedie_p=None`) and `Tweedie(p)`
-  (`tweedie_p=p`). bam does not estimate p by REML. Between working fits its
-  `estimate.theta` maximises the Tweedie likelihood in p at the current
-  mean: for the first three updates jointly with φ (which only starts fREML's
-  scale), and after that at fREML's own φ. That fREML φ is Pearson-like, so p
-  lands somewhere else than with gam's joint REML over (λ, φ, p). On a
-  production-style model bam's p was 1.29692 and gamrs's REML p 1.33835.
-  Against `bam(family = tw(), method = "fREML")` (mgcv 1.9.4,
-  `scripts/r/gen_bam_tw_fixtures.R`):
-
-  | Data | p, bam | \|Δp\| to bam | max curve gap | p, gam REML |
-  |---|---|---|---|---|
-  | 1 smooth, n = 3000 | 1.29764 | 9e-11 | 1e-10% | 1.30048 |
-  | 3 smooths, n = 4000 | 1.29693 | 1.3e-10 | 6e-7% | 1.29975 |
-  | 2 smooths, prior weights, n = 3000 | 1.34823 | 1.3e-10 | 6e-10% | 1.30553 |
-  | `Tweedie(p = 1.3)`, 3 smooths, n = 4000 | (fixed) | — | 4e-12% | (fixed) |
-
-  The IRLS and fREML iteration counts match bam's on every fixture, and so
-  do φ, λ and the REML score: φ to within 3.8e-8 relative, λ to within 7e-8.
-  The 3.8e-8 comes from the x2 term's λ on its flat ridge.
-  mgcv 1.9.3 handles tw()'s scale differently in bam and gives a different p
-  on the same data (1.29997, 1.29910 and 1.30487 on the three tw()
-  fixtures); gamrs follows 1.9.4.
-  `estimate.theta` is now an `OuterSolver` (`outer::estimate_theta`) over a
-  `ScoreDerivatives` (`score::estimate_theta`). Its gradient and Hessian are
-  checked against finite differences, and the solve against mgcv's
-  `estimate.theta` (to 1e-8, with φ estimated and with φ fixed). The bam path
-  covers non-discrete bam only; `discrete = TRUE` takes a different iteration.
+- `gamrs._shash.fit_shash` / `compute_err_param` (`preset="fast_oos"`) use the
+  Rust SHASH solver: one solver for both paths. `err` moves by under 2e-8
+  relative away from the SHASH mode, up to 2.3e-4 at τ = 0.5.
 
 ### Fixed
 
@@ -139,47 +155,12 @@ is locked. Versions correspond to the published PyPI wheels.
 - The low-level `GAM.fit` refuses an `x` with more than one column; it fits
   one predictor and used to drop the rest.
 
-## [0.22.0] — 2026-12-03
-
-### Added
-
-- **`fit_quantile(sigma="qgam")` and `gamrs::fit_quantile_qgam`: the ELF
-  learning rate σ chosen as `qgam::qgam()` chooses it by default** (qgam
-  2.0.0 `tuneLearnFast` with the `calFast` loss). A Gaussian REML pilot sets
-  the loss smoothness `err` from a SHASH fit to its residuals; Brent, inside
-  qgam's bracket expansion, minimises the calibration loss over log σ. The
-  Brent searches are `OuterSolver`s (`Brent`, `BracketedBrent`) and the loss
-  is a `ScoreDerivatives`, so there is no separate engine. Against qgam 2.0.0:
-  synthetic fixtures match `err` to 1e-6 and the curve to 5e-7 of max|y|; on
-  five real datasets (n ≈ 2000, qu 0.1 and 0.98) the curve gap falls from
-  0.5–3.9% (5-fold CV σ) to 0.01–0.14%, at 0.4–1.9 s a fit against qgam's
-  1.0–4.2 s. On a 4-smooth `k = 5` quantile model (qu 0.95, REML, 888 rows
-  plus 240 held-out points) the curve is within 0.0095% of qgam 2.0.0's (CV σ:
-  18%), and within 0.043% on its 2-smooth fallback.
-  qgam 1.3.4 differs from 2.0.0 in this calibration (the sandwich
-  pseudo-inverse, the intercept in `err`'s degrees of freedom, the starting
-  coefficients); its curves are 0.1–1.5% from 2.0.0's on the same data, so
-  gamrs is that far from 1.3.4 too.
-  Differences from qgam, on purpose: the pilot is REML (qgam's default is
-  GCV.Cp); the SHASH fit is solved to convergence; each loss evaluation keeps
-  the lower-REML of a cold and a warm ELF fit, where qgam's warm start alone
-  can stop on a REML plateau and the loss jumps by a few percent.
-- `special::pnorm` / `special::qnorm`, R's algorithms.
-
-### Fixed
-
 - **The quantile (ELF) fit reaches its penalised optimum.** The inner solve
   now takes Newton steps on the unridged system and the REML gradient carries
   the dW/dη chain term; before, curves at a given σ were up to 2.9% off qgam's
   own fit. Now within 2.3e-4.
 - **Quantile standard errors are A⁻¹ as in mgcv**, not σ·A⁻¹ (they were
   ~0.08× mgcv's), and the covariance scales with y².
-
-### Changed
-
-- `gamrs._shash.fit_shash` / `compute_err_param` (`preset="fast_oos"`) use the
-  Rust SHASH solver: one solver for both paths. `err` moves by under 2e-8
-  relative away from the SHASH mode, up to 2.3e-4 at τ = 0.5.
 
 ## [0.21.0] — 2026-11-26
 
