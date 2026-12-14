@@ -2,7 +2,8 @@
 //! default GCV.Cp pilot, and with a REML one) on synthetic fixtures from
 //! scripts/r/gen_qgam_calibration_fixtures.R, in both `QgamUnits`, and under
 //! prior weights (`argGam = list(weights = w)`) on those from
-//! scripts/r/gen_qgam_weighted_fixtures.R; the GCV pilot's derivatives
+//! scripts/r/gen_qgam_weighted_fixtures.R, and a quantile with no trend from
+//! scripts/r/gen_qgam_flat_trend_fixture.R; the GCV pilot's derivatives
 //! against finite differences.
 
 use std::path::PathBuf;
@@ -128,6 +129,16 @@ fixture_tests! {
     qgam134_weighted_2d_lower_quantile_gcv => "qgam134_w_2d_skew_n500_q0.2_gcv",
 }
 
+/// With no trend in x, REML sends the smooth to its linear null space and
+/// qgam's warm-started calibration pushes λ past 1e13. Fitted in the
+/// design's own basis, rounding in the penalty's null space made the
+/// penalised deviance negative there, the ELF fit ran λ off to ~1e19 with
+/// every working weight zero, and the sandwich precision was singular.
+#[test]
+fn qgam134_flat_trend_fits_on_the_penalty_null_space() {
+    check("qgam134_1d_flat_trend_n365_q0.1_gcv");
+}
+
 /// In the default units every fit and tolerance sees `y / sd(y)` (the
 /// weighted sd under prior weights), so rescaling `y` by `c` shifts log σ by
 /// exactly `ln c` and scales the curve by `c`, up to rounding, for both
@@ -169,7 +180,10 @@ fn weighted_qgam_calibration_is_equivariant_in_y() {
 }
 
 /// All-one prior weights are the unweighted calibration, for both pilots and
-/// releases: the same err, log σ and curve to rounding.
+/// releases: the same err, log σ and curve to rounding. The REML pilot's
+/// weighted and unweighted solves round apart (σ starts 1e-15 apart), and
+/// Brent's parabolic steps carry that to ~1e-12 of the curve, as they carry
+/// y·(1 + 1e-14 noise) to 1.4e-12 (2.0.0, REML pilot).
 #[test]
 fn all_one_weights_reproduce_the_unweighted_qgam_fit() {
     let fx = load("qgam_1d_t3_n400_q0.9");
@@ -187,8 +201,8 @@ fn all_one_weights_reproduce_the_unweighted_qgam_fit() {
             eprintln!("{case}: all-one weights: err Δ {:.1e}, log σ Δ {:.1e}, curve off {off:.1e} of max|curve|",
                 cb.err - ca.err, cb.log_sigma - ca.log_sigma);
             assert!((cb.err / ca.err - 1.0).abs() < 1e-12, "{case}: err {} vs {}", cb.err, ca.err);
-            assert!((cb.log_sigma - ca.log_sigma).abs() < 1e-12, "{case}: log σ {} vs {}", cb.log_sigma, ca.log_sigma);
-            assert!(off < 1e-12, "{case}: curve off by {off:.2e}");
+            assert!((cb.log_sigma - ca.log_sigma).abs() < 1e-10, "{case}: log σ {} vs {}", cb.log_sigma, ca.log_sigma);
+            assert!(off < 1e-10, "{case}: curve off by {off:.2e}");
         }
     }
 }

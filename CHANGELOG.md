@@ -7,6 +7,25 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Fixed
+
+- **qgam calibration failing with "sandwich precision not positive
+  definite"** where the quantile has no trend in x. REML then sends the
+  smooth to its linear null space, and qgam's warm-started calibration raises
+  λ by a factor of about e at every σ it tries. In the design's basis the
+  penalty is zero on its null space only to rounding (relative 1.7e-16, of
+  either sign), which λ beyond 1e13 turns into curvature: the penalised
+  deviance went negative, the REML score fell where mgcv's is flat, the ELF
+  fit ran λ out to 1e19 with every working weight zero, and the sandwich
+  precision was singular. ELF fits now run in mgcv's total penalty space
+  (`gam.setup`'s `U1`): each smooth's coefficients rotated onto the
+  eigenvectors of its total penalty, with the null-space rows and columns
+  exactly zero. On 42 real one-smooth screens (k = 30, τ = 0.1 and 0.98) where
+  0.24.0 failed, all 84 fits now run and match qgam 1.3.4 to 7.1e-5 in the
+  fitted quantile (values near 1; median 3.9e-7). log σ is within 2.2e-3,
+  the largest gap where the loss is flat in σ and the curves agree to 1.5e-7.
+  On 26 that passed, the fits move by at most 1.1e-8.
+
 ## [0.24.0] — 2026-12-04
 
 ### Added

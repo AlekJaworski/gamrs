@@ -396,6 +396,55 @@ pub fn penalty_groups(s_list: &[Array2<f64>], rank_s_list: &[usize]) -> Vec<Pena
     groups
 }
 
+/// mgcv's total penalty space (`gam.setup`'s `U1`): an orthogonal change of
+/// basis `β = Tβ̃` rotating each group's coefficients onto the eigenvectors
+/// of its total penalty, range first, and the penalties `T'S_jT` with their
+/// rows and columns on each group's null space set to exactly zero. In the
+/// original basis a penalty is zero there only to rounding, which `λS_j`
+/// scales into curvature of either sign: from λ ≈ 1e13 the penalty
+/// `λβ'Sβ` can come out negative, and later `X'WX + λS` indefinite, where
+/// mgcv's REML is flat in λ.
+pub(crate) fn penalty_space(
+    p: usize,
+    s_list: &[Array2<f64>],
+    rank_s_list: &[usize],
+) -> Result<(Array2<f64>, Vec<Array2<f64>>)> {
+    let mut t = Array2::<f64>::eye(p);
+    let mut null = Vec::new();
+    for g in penalty_groups(s_list, rank_s_list) {
+        let k = g.coefs.len();
+        let mut total = Array2::<f64>::zeros((k, k));
+        for &j in &g.penalties {
+            let block = s_list[j]
+                .select(Axis(0), &g.coefs)
+                .select(Axis(1), &g.coefs);
+            let norm = block.iter().map(|v| v * v).sum::<f64>().sqrt();
+            total.scaled_add(1.0 / norm, &block);
+        }
+        // Ascending eigenpairs: the range is the last `rank` of them.
+        let (_, vecs) = crate::score::fast_reml::r_eigen(total)?;
+        for (out, &c) in g.coefs.iter().enumerate() {
+            for (r, &row) in g.coefs.iter().enumerate() {
+                t[[row, c]] = vecs[[r, k - 1 - out]];
+            }
+        }
+        null.extend_from_slice(&g.coefs[g.rank..]);
+    }
+    let s_tilde = s_list
+        .iter()
+        .map(|s| {
+            let st = t.t().dot(s).dot(&t);
+            let mut st = (&st + &st.t()) * 0.5;
+            for &c in &null {
+                st.row_mut(c).fill(0.0);
+                st.column_mut(c).fill(0.0);
+            }
+            st
+        })
+        .collect();
+    Ok((t, s_tilde))
+}
+
 /// [`penalty_groups`] without the rank of merged groups (they keep the rank
 /// of their first penalty): the grouping alone, with no eigendecomposition.
 pub(crate) fn shared_coef_groups(
