@@ -230,12 +230,34 @@ jobs:
             3.12
             3.13
             3.14
+      # Homebrew has no Intel bottle of gcc since 16.2.0, so x86_64 compiles it (2 h 35 min in the
+      # 0.24.1 run). The compiled keg is cached; release runs can only read caches saved on master, so
+      # after a gcc update warm it with `gh workflow run release.yml --ref master`.
+      - name: Homebrew gcc version
+        if: matrix.target == 'x86_64'
+        id: gcc
+        run: echo "version=$(brew info --json=v2 gcc | jq -r '.formulae[0] | "\(.versions.stable)_\(.revision)"')" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled gcc
+        if: matrix.target == 'x86_64'
+        id: gcc-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: /usr/local/Cellar/gcc
+          key: brew-gcc-${{ steps.gcc.outputs.version }}-macos-x86_64-v1
       # For blas-static: openblas-src compiles from source, no brew openblas needed.
       # Only install the Fortran compiler.
       - name: Install build tools
+        env:
+          GCC_CACHED: ${{ steps.gcc-cache.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
-          brew install gcc  # provides gfortran
+          printf 'end\n' > "$RUNNER_TEMP/t.f90"
+          if [ "$GCC_CACHED" = true ] && brew link --overwrite gcc && gfortran "$RUNNER_TEMP/t.f90" -o "$RUNNER_TEMP/t" && "$RUNNER_TEMP/t"; then
+            echo "gcc from the cache: $(gfortran -dumpfullversion)"
+          else
+            if [ "$GCC_CACHED" = true ]; then brew uninstall --ignore-dependencies gcc; fi
+            brew install gcc  # provides gfortran
+          fi
           # Installing gfortran is not enough. OpenBLAS links `-lgfortran` while building its
           # own test targets (test_sbgemv, test_bgemv), but Homebrew keeps libgfortran inside
           # the gcc formula's versioned lib dir, which is not on the linker's default search
@@ -254,6 +276,12 @@ jobs:
           fi
           echo "libgfortran dir: $gcc_lib"
           echo "LIBRARY_PATH=${gcc_lib}${LIBRARY_PATH:+:${LIBRARY_PATH}}" >> "$GITHUB_ENV"
+      - name: Save the compiled gcc
+        if: matrix.target == 'x86_64' && steps.gcc-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v6
+        with:
+          path: /usr/local/Cellar/gcc
+          key: ${{ steps.gcc-cache.outputs.cache-primary-key }}
       - name: Build host CPU and OpenBLAS version
         id: cpu
         run: |
