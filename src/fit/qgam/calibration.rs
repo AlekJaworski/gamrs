@@ -154,7 +154,7 @@ impl ScoreDerivatives for CalFastLoss<'_> {
         let value = sandwich_loss(self.prep, self.y_std.view(), w, &loss, &reml, self.version)?;
         let end = ElfStart {
             rho: reml.outer.theta.clone(),
-            beta: reml.fit.beta.clone(),
+            beta: reml.beta(),
         };
         self.evaluations.borrow_mut().push((log_sigma, value, end));
         Ok(value)
@@ -200,7 +200,7 @@ fn sandwich_loss<S: LinearSolver>(
     let rank = p - (0..p).filter(|&i| fit.beta[i] == 0.0 && fit.a_inv_ref()[[i, i]] == 0.0).count();
 
     // Posterior variance of each fitted quantile.
-    let var_post = row_quadratic(x, fit.a_inv_ref());
+    let var_post = row_quadratic(x, &reml.a_inv());
 
     // Score of each observation's log-likelihood wrt η (identity link):
     // wtᵢ·(F(y; μ, co) − 1 + τ)/σ with F the logistic CDF.

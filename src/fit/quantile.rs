@@ -6,17 +6,17 @@
 
 use std::marker::PhantomData;
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-use crate::design::PreparedDesign;
+use crate::design::{penalty_space, shared_coef_groups, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::{elf_identity, ElfLoss};
-use crate::inner::{ArmijoElfInner, ArmijoElfOpts, GaussianInnerFit, LinearSolver};
+use crate::inner::{ArmijoElfInner, ArmijoElfOpts, DesignMatrix, GaussianInnerFit, LinearSolver};
 use crate::outer::NewtonWithHalving;
 use crate::score::{EnvelopeScore, FixedAtOneProfile};
 use crate::traits::{InnerSolver, OuterSolver};
 
-use super::{compute_edf, compute_edf_per_term, compute_vcov, FittedGam, LinkKind};
+use super::{compute_vcov, FittedGam, LinkKind};
 
 /// qgam-style warm start (v0.x `fit_pirls_quantile_impl` Steps 1-4):
 /// Gaussian-init β + empirical τ-quantile shift. Returns `(β_init,
@@ -152,8 +152,23 @@ pub(crate) fn response_scale(y: ArrayView1<f64>, prior_weights: Option<ArrayView
 /// driver below: the converged inner fit at the outer optimum.
 pub(crate) struct ElfReml<S: LinearSolver> {
     pub outer: crate::traits::OuterFit,
+    /// The inner fit in the basis of [`penalty_space`](crate::design::penalty_space):
+    /// [`ElfReml::beta`] and [`ElfReml::a_inv`] are in the design's.
     pub fit: GaussianInnerFit<S>,
     pub stats: crate::stats::FitStatsSnapshot,
+    /// `β = tβ̃`, `t` orthogonal.
+    pub t: Array2<f64>,
+}
+
+impl<S: LinearSolver> ElfReml<S> {
+    pub fn beta(&self) -> Array1<f64> {
+        self.t.dot(&self.fit.beta)
+    }
+
+    /// `A⁻¹`, the posterior covariance of β.
+    pub fn a_inv(&self) -> Array2<f64> {
+        self.t.dot(self.fit.a_inv_ref()).dot(&self.t.t())
+    }
 }
 
 /// Where an ELF REML fit starts: the outer `ρ` and the inner `β`.
@@ -170,14 +185,16 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
     start: ElfStart,
     outer_solver: &O,
 ) -> Result<ElfReml<S>> {
+    // Fitted in mgcv's total penalty space, as `gam.fit4` fits.
+    let (t, s_list) = penalty_space(prep.x_design.ncols(), &prep.s_list, &prep.rank_s_list)?;
     let inner = ArmijoElfInner::<S> {
-        x_design: prep.x_design.clone(),
+        x_design: DesignMatrix::new(prep.x_design.dot(&t)),
         y: y.to_owned(),
         prior_weights: prior_weights.map(|w| w.to_owned()),
-        s_list: prep.s_list.clone(),
+        s_list: s_list.clone(),
         family: elf_identity(loss.tau, loss.sigma, loss.lambda),
         opts: ArmijoElfOpts::default(),
-        beta_init: Some(start.beta),
+        beta_init: Some(t.t().dot(&start.beta)),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, ArmijoElfInner<S>, FixedAtOneProfile, S>::with_inner(
@@ -185,7 +202,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
         loss,
         FixedAtOneProfile,
         y.to_owned(),
-        prep.s_list.clone(),
+        s_list,
         prep.rank_s_list.clone(),
         prep.mp,
         prep.log_pseudo_det_s_list.clone(),
@@ -205,6 +222,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
         outer,
         fit,
         stats: score.stats.snapshot(),
+        t,
     })
 }
 
@@ -293,10 +311,25 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
     sigma: f64,
     y_scale: f64,
 ) -> FittedGam {
-    let ElfReml { outer, fit, stats } = reml;
-    let edf = compute_edf(&prep.x_design, &fit.a_weights, &fit);
-    let edf_per_term =
-        compute_edf_per_term(&prep.s_list, &outer.theta, prep.x_design.ncols(), &fit);
+    let beta = reml.beta();
+    let ElfReml {
+        outer,
+        fit,
+        stats,
+        t,
+    } = reml;
+    // edf = diag(A⁻¹X'WX) summed (the ELF fit has no separate Fisher pair).
+    // The fit's basis rotates each smooth's coefficients among themselves,
+    // so each smooth's sum is the same in the design's.
+    let xtwx = DesignMatrix::new(prep.x_design.dot(&t))
+        .split()
+        .xtwx(fit.a_weights.view());
+    let f_diag = (fit.a_inv_ref() * &xtwx).sum_axis(Axis(1));
+    let edf = f_diag.sum();
+    let edf_per_term = shared_coef_groups(&prep.s_list, &prep.rank_s_list)
+        .iter()
+        .map(|g| g.coefs.iter().map(|&i| f_diag[i]).sum())
+        .collect();
 
     // scale = σ (the ELF likelihood scale). Quantile users want it for
     // diagnostics; mgcv reports `scale = 1`, we deliberately diverge. The
@@ -304,11 +337,11 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
     // A = X'WX + λS is the posterior precision and Vp = A⁻¹, as mgcv's.
     // Back to the units of y: β and σ scale by s; the working weights carry
     // 1/s², so the raw-unit λ is λ/s² and A⁻¹ picks up s².
-    let vcov = compute_vcov(&fit, 1.0) * y_scale.powi(2);
+    let vcov = t.dot(&compute_vcov(&fit, 1.0)).dot(&t.t()) * y_scale.powi(2);
     let rho_vec: Array1<f64> = outer.theta.mapv(|r| r - 2.0 * y_scale.ln());
     let lambda_vec: Array1<f64> = rho_vec.iter().map(|&r| r.exp()).collect();
     FittedGam {
-        beta: &fit.beta * y_scale,
+        beta: beta * y_scale,
         rho: rho_vec,
         lambda: lambda_vec,
         scale: sigma * y_scale,
