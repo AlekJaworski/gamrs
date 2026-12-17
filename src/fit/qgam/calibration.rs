@@ -18,9 +18,9 @@ use crate::design::{combined_s, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::ElfLoss;
 use crate::fit::quantile::{elf_reml, ElfReml, ElfStart};
-use crate::outer::MgcvNewton;
 use crate::fit::{LambdaInit, MgcvInit};
 use crate::inner::LinearSolver;
+use crate::outer::MgcvNewton;
 use crate::traits::{CoordsKind, ScoreDerivatives};
 
 use super::QgamVersion;
@@ -82,9 +82,10 @@ impl CalFastLoss<'_> {
         let loss = self.loss(log_sigma);
         let mu = match self.version {
             QgamVersion::V2_0_0 => self.prep.x_design.dot(&self.beta0),
-            QgamVersion::V1_3_4 => {
-                Array1::from_elem(self.y_std.len(), super::quantile_type7(self.y_std.clone(), self.tau))
-            }
+            QgamVersion::V1_3_4 => Array1::from_elem(
+                self.y_std.len(),
+                super::quantile_type7(self.y_std.clone(), self.tau),
+            ),
         };
         let w = Array1::from_shape_fn(mu.len(), |i| {
             let s = 1.0 / (1.0 + (-(self.y_std[i] - mu[i]) / loss.lambda).exp());
@@ -107,7 +108,14 @@ impl CalFastLoss<'_> {
     fn fit_from<S: LinearSolver>(&self, log_sigma: f64, start: ElfStart) -> Result<ElfReml<S>> {
         let outer = MgcvNewton::default();
         let w = self.prior_weights.as_ref().map(|w| w.view());
-        elf_reml::<S, _>(self.prep, self.y_std.view(), w, self.loss(log_sigma), start, &outer)
+        elf_reml::<S, _>(
+            self.prep,
+            self.y_std.view(),
+            w,
+            self.loss(log_sigma),
+            start,
+            &outer,
+        )
     }
 
     /// The ELF REML fit at `log_sigma`, started where qgam's `.brent`
@@ -115,7 +123,9 @@ impl CalFastLoss<'_> {
     /// cold for the range's first. The fit depends on its start (on a REML
     /// plateau mgcv's test stops early), so the loss does too, as qgam's.
     pub fn fit<S: LinearSolver>(&self, log_sigma: f64) -> Result<ElfReml<S>> {
-        let start = self.nearest_end(log_sigma).unwrap_or_else(|| self.cold_start(log_sigma));
+        let start = self
+            .nearest_end(log_sigma)
+            .unwrap_or_else(|| self.cold_start(log_sigma));
         self.fit_from(log_sigma, start)
     }
 
@@ -126,14 +136,20 @@ impl CalFastLoss<'_> {
         let best = match self.version {
             QgamVersion::V2_0_0 => {
                 let evals = self.evaluations.borrow();
-                evals.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|e| ElfStart {
-                    rho: e.2.rho.clone(),
-                    beta: e.2.beta.clone(),
-                })
+                evals
+                    .iter()
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|e| ElfStart {
+                        rho: e.2.rho.clone(),
+                        beta: e.2.beta.clone(),
+                    })
             }
             QgamVersion::V1_3_4 => None,
         };
-        self.fit_from(log_sigma, best.unwrap_or_else(|| self.cold_start(log_sigma)))
+        self.fit_from(
+            log_sigma,
+            best.unwrap_or_else(|| self.cold_start(log_sigma)),
+        )
     }
 }
 
@@ -197,7 +213,10 @@ fn sandwich_loss<S: LinearSolver>(
     let nf = n as f64;
     let fit = &reml.fit;
     // Model-matrix rank: aliased columns are fitted as zero with zero variance.
-    let rank = p - (0..p).filter(|&i| fit.beta[i] == 0.0 && fit.a_inv_ref()[[i, i]] == 0.0).count();
+    let rank = p
+        - (0..p)
+            .filter(|&i| fit.beta[i] == 0.0 && fit.a_inv_ref()[[i, i]] == 0.0)
+            .count();
 
     // Posterior variance of each fitted quantile.
     let var_post = row_quadratic(x, &reml.a_inv());
@@ -211,12 +230,16 @@ fn sandwich_loss<S: LinearSolver>(
 
     // cov(l1ᵢ·xᵢ) two ways: empirically, and assuming l1 independent of x;
     // mixed by how many effective observations the scores carry.
-    let ess = l1.iter().map(|v| v.abs()).sum::<f64>().powi(2) / l1.iter().map(|v| v * v).sum::<f64>();
+    let ess =
+        l1.iter().map(|v| v.abs()).sum::<f64>().powi(2) / l1.iter().map(|v| v * v).sum::<f64>();
     let alpha = (ess / (p * p) as f64).min(1.0);
     let x_mean = x.mean_axis(Axis(0)).expect("non-empty design");
     let exxt = x.t().dot(x) / nf;
     let exext = outer(&x_mean, &x_mean);
-    let (l1_mean, l1_sq) = (l1.mean().unwrap_or(0.0), l1.mapv(|v| v * v).mean().unwrap_or(0.0));
+    let (l1_mean, l1_sq) = (
+        l1.mean().unwrap_or(0.0),
+        l1.mapv(|v| v * v).mean().unwrap_or(0.0),
+    );
     let v_indep = &exxt * l1_sq - &exext * (l1_mean * l1_mean);
     let grads = x * &l1.view().insert_axis(Axis(1));
     let g_mean = grads.mean_axis(Axis(0)).expect("non-empty design");

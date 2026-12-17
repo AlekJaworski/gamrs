@@ -101,7 +101,12 @@ fn elf_inner_reaches_penalised_optimum_at_large_lambda() {
         let t = i as f64 / n as f64;
         (6.0 * t).sin() + 0.3 * ((i * 7919 % 113) as f64 / 113.0 - 0.5)
     });
-    let terms = vec![TermSpec::Cr { col: 0, k: 20, pc: None, by: None }];
+    let terms = vec![TermSpec::Cr {
+        col: 0,
+        k: 20,
+        pc: None,
+        by: None,
+    }];
     let prep = Additive { terms }.prepare(x.view()).unwrap();
     let (tau, sigma, lambda) = (0.9, 0.02, 0.01);
     let inner = ArmijoElfInner::<CholeskySolver> {
@@ -110,7 +115,10 @@ fn elf_inner_reaches_penalised_optimum_at_large_lambda() {
         prior_weights: None,
         s_list: prep.s_list.clone(),
         family: elf_identity(tau, sigma, lambda),
-        opts: ArmijoElfOpts { tol: 1e-12, ..ArmijoElfOpts::default() },
+        opts: ArmijoElfOpts {
+            tol: 1e-12,
+            ..ArmijoElfOpts::default()
+        },
         beta_init: None,
         _solver: PhantomData,
     };
@@ -123,8 +131,14 @@ fn elf_inner_reaches_penalised_optimum_at_large_lambda() {
         });
         let xtg = prep.x_design.t().dot(&g);
         let sb = combined_s(&prep.s_list, &rho, xtg.len()).dot(&fit.beta);
-        let scale = xtg.iter().chain(sb.iter()).fold(1.0_f64, |m, v| m.max(v.abs()));
+        let scale = xtg
+            .iter()
+            .chain(sb.iter())
+            .fold(1.0_f64, |m, v| m.max(v.abs()));
         let worst = (&xtg - &sb).iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-        assert!(worst <= 1e-8 * scale, "ρ={rho}: |X'g − Sβ|∞ = {worst:.3e} (scale {scale:.3e})");
+        assert!(
+            worst <= 1e-8 * scale,
+            "ρ={rho}: |X'g − Sβ|∞ = {worst:.3e} (scale {scale:.3e})"
+        );
     }
 }

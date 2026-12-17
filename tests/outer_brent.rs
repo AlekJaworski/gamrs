@@ -33,17 +33,28 @@ impl ScoreDerivatives for Parabola {
 }
 
 fn parabola(m: f64) -> Parabola {
-    Parabola { m, evals: Cell::new(0) }
+    Parabola {
+        m,
+        evals: Cell::new(0),
+    }
 }
 
 #[test]
 fn brent_finds_an_interior_minimum_to_its_tolerance() {
     let f = parabola(1.0 / 3.0);
     let tol = 1e-4;
-    let fit = Brent { bracket: (0.0, 1.0), tol, a_tol: 0.0 }
-        .minimize(&f, Array1::zeros(1))
-        .unwrap();
-    assert!((fit.theta[0] - 1.0 / 3.0).abs() < 3.0 * tol, "{}", fit.theta[0]);
+    let fit = Brent {
+        bracket: (0.0, 1.0),
+        tol,
+        a_tol: 0.0,
+    }
+    .minimize(&f, Array1::zeros(1))
+    .unwrap();
+    assert!(
+        (fit.theta[0] - 1.0 / 3.0).abs() < 3.0 * tol,
+        "{}",
+        fit.theta[0]
+    );
     assert_eq!(fit.iterations, f.evals.get());
 }
 
@@ -52,14 +63,22 @@ fn brent_stops_early_at_a_bracket_end_under_a_tol() {
     // Minimum outside [0, 1]: with aTol it exits as soon as it is near the
     // upper end rather than converging onto it.
     let f = parabola(3.0);
-    let fit = Brent { bracket: (0.0, 1.0), tol: 1e-6, a_tol: 0.05 }
-        .minimize(&f, Array1::zeros(1))
-        .unwrap();
+    let fit = Brent {
+        bracket: (0.0, 1.0),
+        tol: 1e-6,
+        a_tol: 0.05,
+    }
+    .minimize(&f, Array1::zeros(1))
+    .unwrap();
     assert!(fit.theta[0] > 0.95, "{}", fit.theta[0]);
     let without = parabola(3.0);
-    Brent { bracket: (0.0, 1.0), tol: 1e-6, a_tol: 0.0 }
-        .minimize(&without, Array1::zeros(1))
-        .unwrap();
+    Brent {
+        bracket: (0.0, 1.0),
+        tol: 1e-6,
+        a_tol: 0.0,
+    }
+    .minimize(&without, Array1::zeros(1))
+    .unwrap();
     assert!(f.evals.get() < without.evals.get());
 }
 
@@ -67,7 +86,9 @@ fn brent_stops_early_at_a_bracket_end_under_a_tol() {
 fn bracketed_brent_expands_toward_a_distant_minimum_both_ways() {
     for m in [6.0, -6.0] {
         let f = parabola(m);
-        let fit = BracketedBrent::default().minimize(&f, Array1::zeros(1)).unwrap();
+        let fit = BracketedBrent::default()
+            .minimize(&f, Array1::zeros(1))
+            .unwrap();
         assert!((fit.theta[0] - m).abs() < 1e-3, "m={m}: {}", fit.theta[0]);
         assert_eq!(fit.iterations, f.evals.get());
     }

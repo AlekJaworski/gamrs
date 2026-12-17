@@ -62,12 +62,21 @@ impl MgcvNewton {
     /// The value at a trial point; a failed fit is an infinite score, which
     /// every acceptance test refuses (mgcv's `!is.finite(score1)`).
     fn value<S: ScoreDerivatives>(score: &S, lsp: &Array1<f64>) -> f64 {
-        score.value(lsp).ok().filter(|v| v.is_finite()).unwrap_or(f64::INFINITY)
+        score
+            .value(lsp)
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(f64::INFINITY)
     }
 
     fn full<S: ScoreDerivatives>(score: &S, lsp: Array1<f64>) -> Result<At> {
         let (score, grad, hess) = score.value_grad_hess(&lsp)?;
-        Ok(At { lsp, score, grad, hess })
+        Ok(At {
+            lsp,
+            score,
+            grad,
+            hess,
+        })
     }
 
     /// `|predicted − realised| / (max(|predicted|, |realised|) + score.scale·conv.tol)`.
@@ -81,7 +90,9 @@ impl MgcvNewton {
     fn indefinite(&self, ss: f64, at: &At, active: &[usize]) -> bool {
         let k = active.len();
         let sub = Array2::from_shape_fn((k, k), |(r, c)| at.hess[[active[r], active[c]]]);
-        let Ok((d, _)) = sub.eigh(UPLO::Lower) else { return true };
+        let Ok((d, _)) = sub.eigh(UPLO::Lower) else {
+            return true;
+        };
         let tol = f64::EPSILON.sqrt();
         if k == 1 {
             return d[0] < -ss * tol;
@@ -107,7 +118,9 @@ impl OuterSolver for MgcvNewton {
         for i in 1..=self.max_iter {
             iterations = i;
             if !uconv.iter().any(|&u| u) {
-                let imax = (0..at.grad.len()).max_by(|&a, &b| at.grad[a].abs().total_cmp(&at.grad[b].abs())).unwrap_or(0);
+                let imax = (0..at.grad.len())
+                    .max_by(|&a, &b| at.grad[a].abs().total_cmp(&at.grad[b].abs()))
+                    .unwrap_or(0);
                 uconv[imax] = true;
             }
             let active: Vec<usize> = (0..uconv.len()).filter(|&j| uconv[j]).collect();
@@ -123,7 +136,11 @@ impl OuterSolver for MgcvNewton {
 
             // The Newton trial; derivatives only if it can be accepted outright.
             let mut lsp1 = &at.lsp + &nstep;
-            let trial = if pdef { Self::full(score, lsp1.clone()).ok() } else { None };
+            let trial = if pdef {
+                Self::full(score, lsp1.clone()).ok()
+            } else {
+                None
+            };
             let mut score1 = match &trial {
                 Some(t) if t.score.is_finite() => t.score,
                 Some(_) => f64::INFINITY,
@@ -138,7 +155,9 @@ impl OuterSolver for MgcvNewton {
                 at = trial.expect("a pdef trial carries its derivatives");
             } else if !score1.is_finite() || score1 >= at.score || qerror >= QERROR_THRESH {
                 let mut step = nstep.clone();
-                while (!score1.is_finite() || score1 >= at.score || qerror >= QERROR_THRESH) && ii < self.max_half {
+                while (!score1.is_finite() || score1 >= at.score || qerror >= QERROR_THRESH)
+                    && ii < self.max_half
+                {
                     if ii == 3 && i < 10 {
                         // Newton is not working: steepest descent at the same length.
                         let s_len = step.dot(&step).sqrt().min(self.max_s_step);
@@ -184,13 +203,18 @@ impl OuterSolver for MgcvNewton {
                     let qe = self.qerror(ss, &at, &step, score3 - at.score);
                     let record = match &best {
                         None => true,
-                        Some((s2, _)) => !s2.is_finite() || (score3.is_finite() && score3 <= *s2 && qe < QERROR_THRESH),
+                        Some((s2, _)) => {
+                            !s2.is_finite()
+                                || (score3.is_finite() && score3 <= *s2 && qe < QERROR_THRESH)
+                        }
                     };
                     if record {
                         best = Some((score3, lsp3));
                     }
                     let s2 = best.as_ref().map_or(f64::NAN, |b| b.0);
-                    if (s2.is_finite() && score3.is_finite() && s2 < at.score && score3 > s2) || kk == 40 {
+                    if (s2.is_finite() && score3.is_finite() && s2 < at.score && score3 > s2)
+                        || kk == 40
+                    {
                         break;
                     }
                 }
@@ -230,6 +254,12 @@ impl OuterSolver for MgcvNewton {
             }
         }
         let grad_norm = at.grad.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
-        Ok(OuterFit { theta: at.lsp, value: at.score, grad_norm, iterations, converged })
+        Ok(OuterFit {
+            theta: at.lsp,
+            value: at.score,
+            grad_norm,
+            iterations,
+            converged,
+        })
     }
 }

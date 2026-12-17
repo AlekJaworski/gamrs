@@ -28,7 +28,11 @@ pub struct Magic {
 
 impl Default for Magic {
     fn default() -> Self {
-        Self { tol: 1e-7, max_half: 15, max_iter: 400 }
+        Self {
+            tol: 1e-7,
+            max_half: 15,
+            max_iter: 400,
+        }
     }
 }
 
@@ -47,11 +51,18 @@ impl OuterSolver for Magic {
         while !converged {
             iter += 1;
             if iter > self.max_iter {
-                return Err(GamrsError::NotConverged { iters: iter, grad_norm: f64::NAN });
+                return Err(GamrsError::NotConverged {
+                    iters: iter,
+                    grad_norm: f64::NAN,
+                });
             }
             let mut tries = 0;
             if iter > 1 {
-                let mut step = if use_sd { sd_step.clone() } else { n_step.clone() };
+                let mut step = if use_sd {
+                    sd_step.clone()
+                } else {
+                    n_step.clone()
+                };
                 loop {
                     tries += 1;
                     if tries == 4 && !use_sd {
@@ -59,7 +70,11 @@ impl OuterSolver for Magic {
                         step = sd_step.clone();
                     }
                     let nsp = &sp + &step;
-                    let s = score.value(&nsp).ok().filter(|v| v.is_finite()).unwrap_or(f64::INFINITY);
+                    let s = score
+                        .value(&nsp)
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(f64::INFINITY);
                     if s < min_score {
                         d_score = min_score - s;
                         min_score = s;
@@ -108,7 +123,11 @@ impl OuterSolver for Magic {
             let sign = if grad[k] < 0.0 { 1.0 } else { -1.0 };
             for _ in 0..5 {
                 sp[k] += 2.0 * sign;
-                let s = score.value(&sp).ok().filter(|v| v.is_finite()).unwrap_or(f64::INFINITY);
+                let s = score
+                    .value(&sp)
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(f64::INFINITY);
                 if s < min_score {
                     min_score = s;
                 } else {
@@ -118,11 +137,18 @@ impl OuterSolver for Magic {
             }
         }
         let grad_norm = grad.iter().fold(0.0_f64, |a, g| a.max(g.abs()));
-        Ok(OuterFit { theta: sp, value: min_score, grad_norm, iterations: iter, converged: !failed })
+        Ok(OuterFit {
+            theta: sp,
+            value: min_score,
+            grad_norm,
+            iterations: iter,
+            converged: !failed,
+        })
     }
 }
 
 fn sym_eig(h: &Array2<f64>) -> Result<(Array1<f64>, Array2<f64>)> {
-    h.eigh(UPLO::Lower)
-        .map_err(|e| GamrsError::SingularSystem(format!("magic: Hessian eigen-decomposition ({e})")))
+    h.eigh(UPLO::Lower).map_err(|e| {
+        GamrsError::SingularSystem(format!("magic: Hessian eigen-decomposition ({e})"))
+    })
 }

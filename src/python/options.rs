@@ -61,7 +61,11 @@ pub(super) fn reject_unused_family_kwargs(
         .map(|(name, _)| *name)
         .collect();
     let pronoun = if unused.len() == 1 { "it" } else { "them" };
-    reject_no_effect(py, &unused, &format!("family {family_name:?} does not read {pronoun}"))
+    reject_no_effect(
+        py,
+        &unused,
+        &format!("family {family_name:?} does not read {pronoun}"),
+    )
 }
 
 /// `gamrs._options.reject_no_effect(names, reason)`: `Err(ValueError)` unless `names` is empty.

@@ -44,7 +44,7 @@ use std::cell::{Cell, RefCell};
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
-use crate::design::{DesignStrategy, PreparedDesign, Predictor};
+use crate::design::{DesignStrategy, Predictor, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::fit::quantile::{check_prior_weights, check_tau, elf_fitted_gam};
 use crate::fit::FittedGam;
@@ -183,14 +183,21 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
     tau: f64,
     opts: QgamOpts,
 ) -> Result<(FittedGam, QgamCalibration)> {
-    let QgamOpts { version, pilot, units, log_sigma: fixed } = opts;
+    let QgamOpts {
+        version,
+        pilot,
+        units,
+        log_sigma: fixed,
+    } = opts;
     check_tau(tau)?;
     crate::fit::check_lengths(x, y, prior_weights)?;
     check_prior_weights(prior_weights)?;
     let prep = design.prepare(x)?;
     // The ELF fits below do not impose shape constraints.
     if prep.constraints.is_some() {
-        return Err(crate::fit::canonical::shape_constraints_unsupported("ElfLoss"));
+        return Err(crate::fit::canonical::shape_constraints_unsupported(
+            "ElfLoss",
+        ));
     }
     // Every fit, and so every tolerance and Brent's on log σ, sees y / y_scale.
     let y_scale = units.y_scale(y, prior_weights);
@@ -219,7 +226,8 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
     let log_sigma0 = (var_hat / 8.0).sqrt().ln();
 
     loop {
-        let co = err * (2.0 * std::f64::consts::PI * var_hat).sqrt() / (2.0 * std::f64::consts::LN_2);
+        let co =
+            err * (2.0 * std::f64::consts::PI * var_hat).sqrt() / (2.0 * std::f64::consts::LN_2);
         let score = CalFastLoss {
             prep: &prep,
             y_std: y.mapv(|v| v / y_scale),
@@ -241,11 +249,20 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
         match found {
             Ok((log_sigma_std, reml)) => {
                 let sigma = score.loss(log_sigma_std).sigma;
-                let evaluations =
-                    score.evaluations.into_inner().into_iter().map(|e| (e.0 + ln_scale, e.1)).collect();
+                let evaluations = score
+                    .evaluations
+                    .into_inner()
+                    .into_iter()
+                    .map(|e| (e.0 + ln_scale, e.1))
+                    .collect();
                 // A fixed log σ is returned as given, not round-tripped.
                 let log_sigma = fixed.unwrap_or(log_sigma_std + ln_scale);
-                let calibration = QgamCalibration { log_sigma, err, co, evaluations };
+                let calibration = QgamCalibration {
+                    log_sigma,
+                    err,
+                    co,
+                    evaluations,
+                };
                 return Ok((elf_fitted_gam(prep, n, reml, sigma, y_scale), calibration));
             }
             Err(e) if is_fit_failure(&e) && err < ERR_MAX => err = (2.0 * err).min(ERR_MAX),
@@ -266,7 +283,11 @@ fn is_fit_failure(e: &GamrsError) -> bool {
 /// a term no penalty touches (a smooth's unpenalised null space belongs to
 /// the smooth, whose edf already counts it).
 fn parametric_df(prep: &PreparedDesign) -> f64 {
-    let penalised = |c: usize| prep.s_list.iter().any(|s| s.row(c).iter().any(|&v| v != 0.0));
+    let penalised = |c: usize| {
+        prep.s_list
+            .iter()
+            .any(|s| s.row(c).iter().any(|&v| v != 0.0))
+    };
     match &prep.predictor {
         Predictor::Additive(ap) => {
             1.0 + ap

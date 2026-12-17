@@ -73,7 +73,14 @@ fn qgam_warm_start(
         .map(|(&yi, &mi)| yi - mi)
         .collect();
     let sigma2_hat = match prior_weights {
-        Some(w) => r_vec.iter().zip(w).map(|(&ri, &wi)| wi * ri * ri).sum::<f64>() / w.sum(),
+        Some(w) => {
+            r_vec
+                .iter()
+                .zip(w)
+                .map(|(&ri, &wi)| wi * ri * ri)
+                .sum::<f64>()
+                / w.sum()
+        }
         None => r_vec.iter().map(|&ri| ri * ri).sum::<f64>() / (n as f64).max(1.0),
     };
 
@@ -132,7 +139,12 @@ pub(crate) fn response_scale(y: ArrayView1<f64>, prior_weights: Option<ArrayView
         Some(w) => {
             let total = w.sum();
             let mean = (&y * &w).sum() / total;
-            (y.iter().zip(w).map(|(&v, &wi)| wi * (v - mean) * (v - mean)).sum::<f64>() / total).sqrt()
+            (y.iter()
+                .zip(w)
+                .map(|(&v, &wi)| wi * (v - mean) * (v - mean))
+                .sum::<f64>()
+                / total)
+                .sqrt()
         }
         None => {
             let n = y.len().max(1) as f64;
@@ -240,7 +252,9 @@ pub(crate) fn check_tau(tau: f64) -> Result<()> {
 /// multiplies its row's ELF deviance, as in qgam's `elf`, so they are not
 /// normalised: scaling them all by `c` is the fit at σ/c.
 pub(crate) fn check_prior_weights(prior_weights: Option<ArrayView1<f64>>) -> Result<()> {
-    let Some(w) = prior_weights else { return Ok(()) };
+    let Some(w) = prior_weights else {
+        return Ok(());
+    };
     if let Some(&bad) = w.iter().find(|v| !(v.is_finite() && **v >= 0.0)) {
         return Err(GamrsError::InvalidParameter(format!(
             "quantile (ELF) prior weights must be finite and >= 0; got {bad}"

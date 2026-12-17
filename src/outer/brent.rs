@@ -45,7 +45,8 @@ impl Brent {
             let m = 0.5 * (sa + sb);
             let tol = eps * x.abs() + self.tol;
             let t2 = 2.0 * tol;
-            let near_end = (x - a).abs() < self.a_tol * (b - a) || (x - b).abs() < self.a_tol * (b - a);
+            let near_end =
+                (x - a).abs() < self.a_tol * (b - a) || (x - b).abs() < self.a_tol * (b - a);
             if (x - m).abs() <= t2 - 0.5 * (sb - sa) || near_end {
                 return Ok((x, fx, evals));
             }
@@ -167,7 +168,8 @@ impl OuterSolver for BracketedBrent {
             let (x, fx, n) = brent.run(score)?;
             evals += n;
             let width = (range.1 - range.0).abs();
-            if (x - range.0).abs() > self.a_tol * width && (x - range.1).abs() > self.a_tol * width {
+            if (x - range.0).abs() > self.a_tol * width && (x - range.1).abs() > self.a_tol * width
+            {
                 return Ok(OuterFit {
                     theta: Array1::from_elem(1, x),
                     value: fx,
