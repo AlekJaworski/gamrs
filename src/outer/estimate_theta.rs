@@ -7,7 +7,7 @@ use ndarray::{Array1, Array2};
 
 use crate::error::Result;
 use crate::score::fast_reml::r_eigen;
-use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};
+use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives, StopReason};
 
 pub struct EstimateThetaNewton {
     pub tol: f64,
@@ -34,6 +34,7 @@ impl OuterSolver for EstimateThetaNewton {
                 .collect()
         };
         let mut active = unconverged(value, &grad);
+        let mut stop = StopReason::IterationLimit;
         let mut iterations = 0;
         while !active.is_empty() && iterations < self.max_iter {
             iterations += 1;
@@ -70,6 +71,7 @@ impl OuterSolver for EstimateThetaNewton {
                 trial.0 = score.value(&(&theta + &step))?;
             }
             if failed {
+                stop = StopReason::StepFailed;
                 break;
             }
             theta = &theta + &step;
@@ -83,6 +85,11 @@ impl OuterSolver for EstimateThetaNewton {
         Ok(OuterFit {
             grad_norm: grad.iter().fold(0.0_f64, |m, g| m.max(g.abs())),
             converged: active.is_empty(),
+            stop: if active.is_empty() {
+                StopReason::Converged
+            } else {
+                stop
+            },
             theta,
             value,
             iterations,

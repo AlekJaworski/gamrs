@@ -176,6 +176,19 @@ class GamAttributes:
         return bool(self._require_fitted().converged)
 
     @property
+    def stop_reason_(self) -> Optional[str]:
+        """Why the smoothing-parameter search stopped, in mgcv's words:
+        ``"full convergence"``, ``"step failed"`` or ``"iteration limit
+        reached"``. ``None`` on a loaded model, which does not keep it."""
+        return self._require_fitted().stop_reason
+
+    @property
+    def outer_grad_norm_(self) -> Optional[float]:
+        """Largest |∂REML/∂θ| where the search stopped, on the REML
+        score's own scale. ``None`` on a loaded model."""
+        return self._require_fitted().outer_grad_norm
+
+    @property
     def n_iters_(self) -> int:
         return int(self._require_fitted().n_iters)
 

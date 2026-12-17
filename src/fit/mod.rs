@@ -197,6 +197,10 @@ pub struct FittedGam {
     /// snapshots.
     #[cfg_attr(feature = "persistence", serde(default))]
     pub stats: crate::stats::FitStatsSnapshot,
+    /// How the smoothing-parameter search ended. Not saved, so `None` on a
+    /// loaded model.
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    pub stop: Option<crate::traits::OuterStop>,
 }
 
 impl FittedGam {

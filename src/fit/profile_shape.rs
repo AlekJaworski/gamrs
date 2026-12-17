@@ -37,7 +37,9 @@ use crate::outer::{make_psd, NewtonOpts};
 use crate::score::penalty_det::PenaltyLogDet;
 use crate::score::shape_aware::{ShapeAwareEnvelopeScore, ShapeInnerBuilder};
 use crate::score::FixedAtOneProfile;
-use crate::traits::{CoordsKind, InnerSolver, Link, Loss, OuterFit, ScoreDerivatives, VarianceFn};
+use crate::traits::{
+    CoordsKind, InnerSolver, Link, Loss, OuterFit, ScoreDerivatives, StopReason, VarianceFn,
+};
 
 use super::{compute_edf, compute_edf_per_term, compute_vcov, FittedGam, LinkKind};
 
@@ -171,6 +173,7 @@ where
         link_kind,
         shape_params,
         stats: score.stats.snapshot(),
+        stop: Some(outer.outer_stop()),
     })
 }
 
@@ -290,6 +293,7 @@ impl ProfileShapeNewton {
                     grad_norm,
                     iterations: iter,
                     converged: true,
+                    stop: StopReason::Converged,
                 });
             }
 
@@ -454,6 +458,11 @@ impl ProfileShapeNewton {
                     grad_norm,
                     iterations: iter + 1,
                     converged: kkt_at_boundary || grad_norm < 1e-3 * (v.abs() + 1.0),
+                    stop: if grad_norm < grad_tol_abs {
+                        StopReason::Converged
+                    } else {
+                        StopReason::StepFailed
+                    },
                 });
             }
 

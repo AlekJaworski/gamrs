@@ -7,6 +7,15 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Added
+
+- **Fits say why their smoothing-parameter search stopped.** `stop_reason_`
+  is mgcv's `outer.info$conv`: `"full convergence"`, `"step failed"` or
+  `"iteration limit reached"`; `outer_grad_norm_` is the largest
+  `|∂REML/∂θ|` where it stopped. A loaded model has neither (`None`): they
+  are not saved, so models saved by earlier versions still load. Rust:
+  `FittedGam::stop`, `OuterFit::stop`.
+
 ### Changed
 
 - **`TpsTerm` is now mgcv's thin-plate regression spline.** It was a different

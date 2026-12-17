@@ -425,6 +425,7 @@ where
         rho[k] = rho[k].clamp(log_lo, log_hi);
     }
     let mut warm_beta: Option<Array1<f64>> = None;
+    let mut grad_norm = f64::NAN;
     // Guards only zero: at large λ both sides of the ratio are legitimately tiny.
     let tiny = f64::MIN_POSITIVE;
 
@@ -479,6 +480,7 @@ where
         }
         let g_tol = opts.grad_tol * (value_at(&rho, &fit)?.abs() + 1.0);
         let settled = (0..m).all(|i| (new_rho[i] - rho[i]).abs() < opts.tol || g[i].abs() < g_tol);
+        grad_norm = g.iter().fold(0.0_f64, |a, gi| a.max(gi.abs()));
         rho = new_rho;
         warm_beta = Some(fit.beta.clone());
 
@@ -487,9 +489,10 @@ where
                 theta: rho,
                 // Not tracked here; the caller scores the returned λ.
                 value: f64::NAN,
-                grad_norm: max_change,
+                grad_norm,
                 iterations: iter + 1,
                 converged: true,
+                stop: crate::traits::StopReason::Converged,
             });
         }
     }
@@ -499,9 +502,10 @@ where
     Ok(OuterFit {
         theta: rho,
         value: f64::NAN,
-        grad_norm: f64::NAN,
+        grad_norm,
         iterations: opts.max_iters,
         converged: false,
+        stop: crate::traits::StopReason::IterationLimit,
     })
 }
 

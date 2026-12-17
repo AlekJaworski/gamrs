@@ -17,7 +17,7 @@ use crate::inner::{DesignMatrix, GaussianClosedFormInner, LinearSolver};
 use crate::outer::NewtonWithHalving;
 use crate::score::joint_scale::JointScaleScore;
 use crate::score::{EnvelopeScore, MgcvTwoSigmaProfile};
-use crate::traits::{InnerSolver, OuterFit, OuterSolver, ScoreDerivatives};
+use crate::traits::{InnerSolver, OuterFit, OuterSolver, ScoreDerivatives, StopReason};
 
 use super::driver::{LambdaInit, MgcvInit};
 use super::{compute_edf, compute_edf_per_term, compute_vcov, FittedGam, LinkKind};
@@ -113,6 +113,7 @@ pub(crate) fn fit_gaussian_from_prep_with<S: LinearSolver, O: OuterSolver>(
         link_kind: LinkKind::Identity,
         shape_params: Array1::zeros(0),
         stats: score.stats.snapshot(),
+        stop: Some(outer.outer_stop()),
     })
 }
 
@@ -154,6 +155,7 @@ pub(super) fn gaussian_reml<S: LinearSolver, O: OuterSolver>(
             grad_norm: 0.0, // no parameters, so the gradient is empty and its norm is exactly 0
             iterations: 0,
             converged: true,
+            stop: StopReason::Converged,
         }
     } else {
         crate::outer::reject_unsupported_algorithm("gaussian closed-form")?;

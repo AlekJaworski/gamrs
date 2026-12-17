@@ -11,7 +11,7 @@
 use ndarray::Array1;
 
 use crate::error::{GamrsError, Result};
-use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};
+use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives, StopReason};
 
 /// Brent's local minimiser on `[a, b]`. Never evaluates closer than
 /// `√ε·|x| + tol` to another point.
@@ -115,6 +115,7 @@ impl OuterSolver for Brent {
             grad_norm: f64::NAN,
             iterations: evals,
             converged: true,
+            stop: StopReason::Converged,
         })
     }
 }
@@ -176,6 +177,7 @@ impl OuterSolver for BracketedBrent {
                     grad_norm: f64::NAN,
                     iterations: evals,
                     converged: true,
+                    stop: StopReason::Converged,
                 });
             }
             centre = if x - range.0 < self.a_tol * wd {

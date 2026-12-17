@@ -1037,3 +1037,17 @@ def test_non_convergence_warns_instead_of_being_silent():
         warnings.simplefilter("always")
         g._warn_if_not_converged()
     assert caught == [], "a converged fit must stay quiet"
+
+
+@pytest.mark.parametrize("method", ["REML", "fREML", "efs"])
+def test_fits_say_why_their_search_stopped(rng, method):
+    x = rng.uniform(0, 1, (300, 2))
+    y = rng.poisson(np.exp(np.sin(6 * x[:, 0]))).astype(float)
+    gam = gamrs.Gam(
+        family="poisson", terms=[gamrs.CrTerm(0, k=10), gamrs.CrTerm(1, k=10)], method=method
+    ).fit(x, y)
+    assert gam.stop_reason_ == "full convergence"
+    assert 0 <= gam.outer_grad_norm_ < 1e-3
+    loaded = gamrs.Gam.deserialize(gam.serialize())
+    assert loaded.stop_reason_ is None and loaded.outer_grad_norm_ is None
+    assert np.array_equal(loaded.predict(x), gam.predict(x))

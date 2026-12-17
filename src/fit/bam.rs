@@ -20,7 +20,7 @@ use crate::r_rng::RRng;
 use crate::score::estimate_theta::ThetaNllScore;
 use crate::score::fast_reml::FastRemlGaussianScore;
 use crate::stats::FitStatsSnapshot;
-use crate::traits::{Link, Loss, OuterFit, OuterSolver, VarianceFn};
+use crate::traits::{Link, Loss, OuterFit, OuterSolver, StopReason, VarianceFn};
 
 use super::driver::{LambdaInit, MgcvInit};
 use super::FittedGam;
@@ -115,6 +115,7 @@ fn fit_gaussian_bam<S: LinearSolver>(
         n,
         n_iters: outer.iterations,
         converged: outer.converged,
+        stop: Some(outer.outer_stop()),
         reml_value: outer.value,
         predictor: prep.predictor,
         vcov,
@@ -288,6 +289,7 @@ fn fit_working(
                 grad_norm: 0.0,
                 iterations: 0,
                 converged: true,
+                stop: StopReason::Converged,
             },
         });
     }
@@ -489,6 +491,15 @@ fn fit_pirls_bam<F: BamFamily>(
         n,
         n_iters: fit.outer.iterations,
         converged: converged && fit.outer.converged,
+        // bam's own working-model loop wraps the λ search.
+        stop: Some(if converged {
+            fit.outer.outer_stop()
+        } else {
+            crate::traits::OuterStop {
+                reason: StopReason::IterationLimit,
+                grad_norm: fit.outer.grad_norm,
+            }
+        }),
         reml_value: reml + fit.reml_pen,
         predictor: prep.predictor,
         vcov: fit.h_inv * vcov_scale,

@@ -15,7 +15,7 @@ use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 
 use crate::error::{GamrsError, Result};
-use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};
+use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives, StopReason};
 
 /// `magic(control = list(tol = mgcv.tol, step.half = mgcv.half))` with
 /// `gam.control()`'s defaults.
@@ -143,6 +143,11 @@ impl OuterSolver for Magic {
             grad_norm,
             iterations: iter,
             converged: !failed,
+            stop: if failed {
+                StopReason::StepFailed
+            } else {
+                StopReason::Converged
+            },
         })
     }
 }

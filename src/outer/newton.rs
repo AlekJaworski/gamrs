@@ -1,6 +1,7 @@
 //! `OuterSolver` for `NewtonWithHalving`: damped Newton on the outer score.
 
 use super::*;
+use crate::traits::StopReason;
 
 impl OuterSolver for NewtonWithHalving {
     fn minimize<S: ScoreDerivatives>(&self, score: &S, theta0: Array1<f64>) -> Result<OuterFit> {
@@ -41,6 +42,7 @@ impl OuterSolver for NewtonWithHalving {
                 grad_norm: 0.0,
                 iterations: 0,
                 converged: true,
+                stop: StopReason::Converged,
             });
         }
 
@@ -88,6 +90,7 @@ impl OuterSolver for NewtonWithHalving {
                     grad_norm,
                     iterations: iter,
                     converged: true,
+                    stop: StopReason::Converged,
                 });
             }
 
@@ -362,6 +365,12 @@ impl OuterSolver for NewtonWithHalving {
                     grad_norm,
                     iterations: iter + 1,
                     converged,
+                    // mgcv accepts a zero step at the minimum; here it fails.
+                    stop: if grad_converged {
+                        StopReason::Converged
+                    } else {
+                        StopReason::StepFailed
+                    },
                 });
             }
         }
@@ -390,6 +399,7 @@ impl OuterSolver for NewtonWithHalving {
             grad_norm: inf_norm(&g),
             iterations: opts.max_iters,
             converged: step::relaxed_grad_converged(inf_norm(&g), v),
+            stop: StopReason::IterationLimit,
         })
     }
 }

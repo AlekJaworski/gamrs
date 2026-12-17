@@ -352,6 +352,7 @@ where
         link_kind,
         shape_params: Array1::zeros(0),
         stats: score.stats.snapshot(),
+        stop: Some(outer.outer_stop()),
     })
 }
 
@@ -557,5 +558,6 @@ where
         link_kind,
         shape_params,
         stats: score.stats.snapshot(),
+        stop: Some(outer.outer_stop()),
     })
 }

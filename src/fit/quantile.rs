@@ -343,6 +343,7 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
         n,
         n_iters: outer.iterations,
         converged: outer.converged && fit.converged,
+        stop: Some(outer.outer_stop()),
         reml_value: outer.value,
         predictor: prep.predictor,
         vcov,

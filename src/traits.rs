@@ -337,6 +337,36 @@ pub trait ScoreDerivatives {
     }
 }
 
+/// Why an outer search stopped, as mgcv's `outer.info$conv` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The gradient met its tolerance and the score stopped changing.
+    Converged,
+    /// No trial step lowered the score.
+    StepFailed,
+    /// The iteration budget ran out.
+    IterationLimit,
+}
+
+impl StopReason {
+    /// mgcv's wording.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Converged => "full convergence",
+            Self::StepFailed => "step failed",
+            Self::IterationLimit => "iteration limit reached",
+        }
+    }
+}
+
+/// How the outer search ended.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OuterStop {
+    pub reason: StopReason,
+    /// Largest `|∂score/∂θ|` where it stopped; NaN for a search without one.
+    pub grad_norm: f64,
+}
+
 /// Result of an outer-loop optimisation.
 pub struct OuterFit {
     pub theta: Array1<f64>,
@@ -344,6 +374,16 @@ pub struct OuterFit {
     pub grad_norm: f64,
     pub iterations: usize,
     pub converged: bool,
+    pub stop: StopReason,
+}
+
+impl OuterFit {
+    pub fn outer_stop(&self) -> OuterStop {
+        OuterStop {
+            reason: self.stop,
+            grad_norm: self.grad_norm,
+        }
+    }
 }
 
 /// Layer 5 — outer optimiser. Consumes only `ScoreDerivatives`; knows

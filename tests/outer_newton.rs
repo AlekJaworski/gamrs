@@ -4,7 +4,7 @@ use gamrs::outer::{
     clear_algorithm_override, record_outer_path, reject_unsupported_algorithm,
     set_algorithm_override, NewtonOpts, NewtonWithHalving, OuterAlgorithm, FS_UNAVAILABLE_MARKER,
 };
-use gamrs::traits::{CoordsKind, OuterSolver, ScoreDerivatives};
+use gamrs::traits::{CoordsKind, OuterSolver, ScoreDerivatives, StopReason};
 use gamrs::Result;
 use ndarray::{array, Array1, Array2};
 
@@ -149,4 +149,53 @@ fn fellner_schall_refusal_carries_the_marker_python_matches_on() {
         "refusal lost the marker: {err}"
     );
     assert!(!err.contains("  "), "message has a run of spaces: {err}");
+}
+
+/// A REML-sized score (about 7000) with its minimum at θ = 40, and optionally
+/// a gradient of the wrong sign.
+struct Far {
+    wrong_sign: bool,
+}
+impl ScoreDerivatives for Far {
+    fn dim(&self) -> usize {
+        1
+    }
+    fn coords(&self) -> CoordsKind {
+        CoordsKind::Identity
+    }
+    fn value(&self, t: &Array1<f64>) -> Result<f64> {
+        Ok(7000.0 + 0.05 * (t[0] - 40.0).powi(2))
+    }
+    fn value_and_grad(&self, t: &Array1<f64>) -> Result<(f64, Array1<f64>)> {
+        let sign = if self.wrong_sign { -1.0 } else { 1.0 };
+        Ok((self.value(t)?, array![sign * 0.1 * (t[0] - 40.0)]))
+    }
+    fn value_grad_hess(&self, t: &Array1<f64>) -> Result<(f64, Array1<f64>, Array2<f64>)> {
+        let (v, g) = self.value_and_grad(t)?;
+        Ok((v, g, array![[0.1]]))
+    }
+}
+
+#[test]
+fn newton_says_why_it_stopped() {
+    let run = |wrong_sign, max_iters| {
+        let opts = NewtonOpts {
+            max_iters,
+            ..NewtonOpts::default()
+        };
+        NewtonWithHalving::new(opts)
+            .minimize(&Far { wrong_sign }, array![0.0])
+            .unwrap()
+    };
+    let arrived = run(false, 200);
+    assert_eq!(arrived.stop, StopReason::Converged);
+    assert!((arrived.theta[0] - 40.0).abs() < 1e-6);
+
+    let short = run(false, 3);
+    assert_eq!(short.stop, StopReason::IterationLimit);
+    assert_eq!(short.outer_stop().grad_norm, 2.5);
+
+    let lost = run(true, 200);
+    assert_eq!(lost.stop, StopReason::StepFailed);
+    assert_eq!(lost.outer_stop().grad_norm, 4.0);
 }

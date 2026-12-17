@@ -94,6 +94,19 @@ impl PyFittedGam {
         self.inner.converged
     }
 
+    /// "full convergence", "step failed" or "iteration limit reached", as
+    /// mgcv words it; `None` for a loaded model.
+    #[getter]
+    fn stop_reason(&self) -> Option<&'static str> {
+        self.inner.stop.map(|s| s.reason.as_str())
+    }
+
+    /// Largest |∂REML/∂θ| where the search stopped; `None` for a loaded model.
+    #[getter]
+    fn outer_grad_norm(&self) -> Option<f64> {
+        self.inner.stop.map(|s| s.grad_norm)
+    }
+
     #[getter]
     fn reml_value(&self) -> f64 {
         self.inner.reml_value

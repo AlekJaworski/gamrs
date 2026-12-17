@@ -59,6 +59,7 @@ pub(crate) fn fit_gaussian_constrained<S: LinearSolver>(
     let (mut fit, _) = finish::<S>(prep, y, weights, &outer.theta)?;
     fit.n_iters = outer.iterations;
     fit.converged = outer.converged;
+    fit.stop = Some(outer.outer_stop());
     Ok(fit)
 }
 
@@ -215,6 +216,7 @@ fn finish<S: LinearSolver>(
         link_kind: LinkKind::Identity,
         shape_params: Array1::zeros(0),
         stats: score.stats.snapshot(),
+        stop: None,
     };
     Ok((fit, active))
 }

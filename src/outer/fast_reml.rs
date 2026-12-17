@@ -8,7 +8,7 @@ use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 
 use crate::error::{GamrsError, Result};
-use crate::traits::OuterFit;
+use crate::traits::{OuterFit, StopReason};
 
 /// One evaluation of the criterion: value, gradient and Hessian at θ, plus
 /// the unpenalised residual sum of squares per observation that mgcv adds to
@@ -106,6 +106,13 @@ impl FastRemlNewton {
             grad_norm: grad.iter().fold(0.0_f64, |m, g| m.max(g.abs())),
             iterations: iter,
             converged: converged || step_failed,
+            stop: if step_failed {
+                StopReason::StepFailed
+            } else if converged {
+                StopReason::Converged
+            } else {
+                StopReason::IterationLimit
+            },
         })
     }
 

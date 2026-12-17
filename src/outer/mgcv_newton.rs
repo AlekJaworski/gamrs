@@ -19,7 +19,7 @@ use ndarray_linalg::{Eigh, UPLO};
 
 use super::step::mgcv_newton_direction;
 use crate::error::Result;
-use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};
+use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives, StopReason};
 
 /// mgcv's `qerror.thresh`.
 const QERROR_THRESH: f64 = 0.8;
@@ -260,6 +260,13 @@ impl OuterSolver for MgcvNewton {
             grad_norm,
             iterations,
             converged,
+            stop: if step_failed {
+                StopReason::StepFailed
+            } else if converged {
+                StopReason::Converged
+            } else {
+                StopReason::IterationLimit
+            },
         })
     }
 }
