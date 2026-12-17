@@ -16,8 +16,11 @@ it produced. The earlier Rust ports are not a reference.
 `method="fREML"` is `bam(method="fREML")`; `method="efs"` is
 `gam(optimizer="efs")`. They are different fits. See `docs/comparing-with-mgcv.md`.
 
-**A3. Fixtures come from scripts.** Every mgcv fixture in `tests/fixtures/` has
-its generator in `scripts/r/`, so it can be rebuilt and its R version read.
+**A3. Fixtures come from scripts.** A new mgcv fixture in `tests/fixtures/`
+comes with its generator in `scripts/r/`, so it can be rebuilt and its R
+version read. About twenty early fixtures (the 1-D `*_cr` sets, `2d_gaussian_te`,
+the `*_mixed` sets, the two `neighbourhoods` sets) came from the earlier port's
+generator and have none here.
 
 **A4. Correctness, then speed, then convenience.** No change trades a fit's
 accuracy for speed. A change that should not move results does not move them.
@@ -66,9 +69,11 @@ solver a shape family uses is `ShapeInnerBuilder`; the linear algebra is
 `LinearSolver`. Not runtime flags.
 
 **C4. The outer search knows only the score.** An `OuterSolver` sees
-`ScoreDerivatives` and nothing about families or bases. Exceptions today:
-`fellner_schall_minimize` and `FastRemlNewton` are not `OuterSolver`s, because
-they need the inner fit itself.
+`ScoreDerivatives` and nothing about families or bases. Searches that are not
+`OuterSolver`s today: `fellner_schall_minimize` (needs the inner fit),
+`FastRemlNewton` (its own `FastRemlScore` trait), `ProfileShapeNewton` (takes
+the shape-aware score itself and profiles each shape axis) and shash's outer
+Newton.
 
 **C5. One input check.** Every native entry point checks shapes, finite values,
 weights and size in `src/input.rs`. Python adds only what needs column names.
