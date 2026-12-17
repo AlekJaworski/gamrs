@@ -54,28 +54,22 @@ pub trait Link {
     /// `dη/dμ = g'(μ)`. Identity → 1. Logit: `1/(μ(1-μ))`. Used in the
     /// PIRLS working response `z = η + (y - μ) · g'(μ)`.
     fn d_link_dmu(&self, mu: f64) -> f64;
-    /// `d²η/dμ² = g''(μ)`. Default `0.0` matches Identity. Log: `-1/μ²`.
+    /// `d²η/dμ² = g''(μ)`. Identity → 0. Log: `-1/μ²`.
     /// Logit: `(2μ - 1) / (μ(1-μ))²`. Used by the Newton IRLS path in
     /// `PirlsInner` to compute the curvature correction `α = 1 + (y-μ)·(
     /// V'(μ)/V(μ) + g''(μ)/g'(μ))` for non-canonical links (v0.x
     /// `src/pirls/row_step.rs::compute_irls_wz`, lines 67-82).
-    fn d2_link_dmu(&self, _mu: f64) -> f64 {
-        0.0
-    }
-    /// `d³η/dμ³ = g'''(μ)`. Default `0.0`. Log: `2/μ³`. Used by the Tk·KK'
+    fn d2_link_dmu(&self, mu: f64) -> f64;
+    /// `d³η/dμ³ = g'''(μ)`. Log: `2/μ³`. Used by the Tk·KK'
     /// gradient correction in `EnvelopeScore` for non-canonical-link
     /// families, where the score's `log|H|` carries an explicit
     /// β-derivative through the W matrix (mirroring v0.x
     /// `src/reml/mod.rs::reml_gradient_mgcv_exact_ift_inner_at_beta`, the
     /// `a1[i]` computation around line 2089).
-    fn d3_link_dmu(&self, _mu: f64) -> f64 {
-        0.0
-    }
-    /// `d⁴η/dμ⁴`. Default `0.0`. The exact outer Hessian of a Newton-weight
+    fn d3_link_dmu(&self, mu: f64) -> f64;
+    /// `d⁴η/dμ⁴`. The exact outer Hessian of a Newton-weight
     /// `log|H|` needs `∂²W/∂η²`, one order past `d3_link_dmu`.
-    fn d4_link_dmu(&self, _mu: f64) -> f64 {
-        0.0
-    }
+    fn d4_link_dmu(&self, mu: f64) -> f64;
     /// `True` when the link is the canonical link for the loss it's paired
     /// with — lets InnerSolver collapse Newton to Fisher. Default `false`
     /// (caller must opt in for each (Loss, Link) pair).
@@ -85,26 +79,22 @@ pub trait Link {
 }
 
 /// Layer 2c — `V(μ)`. Gaussian constant → 1. Binomial → `μ(1-μ)`.
+/// The derivatives have no default: a zero nobody overrode gave Tweedie wrong
+/// weights without an error.
 pub trait VarianceFn {
     fn variance(&self, mu: f64) -> f64;
-    /// `dV/dμ`. Defaults to `0.0` (Gaussian constant variance). Used by the
+    /// `dV/dμ`. Used by the
     /// Newton IRLS path in `PirlsInner` to compute the curvature correction
     /// `α = 1 + (y-μ)·(V'(μ)/V(μ) + g''(μ)/g'(μ))` for non-canonical-link
     /// families (v0.x `src/pirls/row_step.rs::compute_irls_wz`).
-    fn d_variance(&self, _mu: f64) -> f64 {
-        0.0
-    }
-    /// `d²V/dμ²`. Defaults to `0.0`. Used by the Tk·KK' gradient
+    fn d_variance(&self, mu: f64) -> f64;
+    /// `d²V/dμ²`. Used by the Tk·KK' gradient
     /// correction for non-canonical-link families — the `xx` term in
     /// v0.x `src/reml/mod.rs:2101` is `V''/V - (V'/V)² + g'''/g' -
     /// (g''/g')²`. For Inverse Gaussian (V=μ³): `V'' = 6μ`.
-    fn d2_variance(&self, _mu: f64) -> f64 {
-        0.0
-    }
-    /// `d³V/dμ³`. Defaults to `0.0` (zero for every variance up to quadratic).
-    fn d3_variance(&self, _mu: f64) -> f64 {
-        0.0
-    }
+    fn d2_variance(&self, mu: f64) -> f64;
+    /// `d³V/dμ³`. Zero for every variance up to quadratic.
+    fn d3_variance(&self, mu: f64) -> f64;
     /// Mirror of `Loss::set_shape_params`. For TDist's `TVariance` the
     /// variance σ² is one of the shape params and needs syncing with the
     /// Loss. Default no-op.

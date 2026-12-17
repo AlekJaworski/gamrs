@@ -167,6 +167,15 @@ impl VarianceFn for ElfVariance {
     fn variance(&self, _mu: f64) -> f64 {
         4.0 * self.sigma * self.sigma
     }
+    fn d_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d2_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
 }
 
 /// Phase 10 convenience constructor — ELF + identity link at given

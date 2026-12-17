@@ -38,6 +38,13 @@ is locked. Versions correspond to the published PyPI wheels.
   - More coefficients than rows is an error, as in mgcv.
   - `fit_gaulss` raises `RuntimeError` for a numerical failure, as the other
     fits do, where it raised `ValueError`.
+- **`reml_value_` equals mgcv's for Poisson and grouped binomial fits** under
+  `REML` and `efs`. It left out `Σ log y!` and `Σ log choose(w, wy)`, which
+  depend only on the data. The fits are the same to the last bit.
+- Rust: every derivative of `Link`, `VarianceFn` and `Loss` is a required
+  method. The defaults returned 0, so a family that forgot one compiled and
+  fitted with the wrong weights. `LogitLink` had no third or fourth derivative;
+  no fit used them.
 
 ### Fixed
 

@@ -65,6 +65,28 @@ impl Loss for Bernoulli {
         }
     }
 
+    /// `binomial()$aic` at `μ = y`: `w` trials of which `wy` succeeded, both
+    /// rounded to whole numbers as R does. Zero for a 0/1 response.
+    fn omitted_log_lik(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> f64 {
+        use crate::special::log_gamma;
+        let row = |(i, &y): (usize, &f64)| {
+            if y == 0.0 || y == 1.0 {
+                return 0.0;
+            }
+            let w = prior_w.map_or(1.0, |w| w[i]);
+            let (trials, successes) = (w.round_ties_even(), (w * y).round_ties_even());
+            let failures = trials - successes;
+            let log_choose =
+                log_gamma(trials + 1.0) - log_gamma(successes + 1.0) - log_gamma(failures + 1.0);
+            log_choose + (successes - w * y) * y.ln() + (failures - w * (1.0 - y)) * (1.0 - y).ln()
+        };
+        y.iter().enumerate().map(row).sum()
+    }
+
     /// `∂D/∂μ = -2(y - μ) / (μ(1-μ))`. Derived from the Bernoulli deviance.
     fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
         let eps = 1e-15;
@@ -102,6 +124,9 @@ impl VarianceFn for BinomialVariance {
     }
     fn d2_variance(&self, _mu: f64) -> f64 {
         -2.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
     }
 }
 

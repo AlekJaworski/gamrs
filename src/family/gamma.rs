@@ -209,6 +209,9 @@ impl VarianceFn for GammaVariance {
     fn d2_variance(&self, _mu: f64) -> f64 {
         2.0
     }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
 }
 
 /// `2·φ²·∂ls/∂φ` of the profile equation and its φ-derivative, with each row

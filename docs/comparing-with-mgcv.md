@@ -23,8 +23,7 @@ In the R call:
 
 Compare predictions, total edf and the REML score. Two fits can differ in their
 smoothing parameters and still agree: when a term is a straight line, every
-large λ gives the same curve. For Poisson, `reml_value_` under `REML` and
-`efs` leaves out mgcv's constant Σ log(y!).
+large λ gives the same curve.
 
 ```r
 library(mgcv)

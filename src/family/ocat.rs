@@ -279,6 +279,16 @@ impl Loss for OcatLoss {
             dmu2th,
         })
     }
+
+    /// The saturated log-likelihood is 0 whatever the thresholds.
+    fn sum_saturated_log_lik_dtheta(
+        &self,
+        _y: ndarray::ArrayView1<f64>,
+        _scale: f64,
+        _prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> Vec<f64> {
+        vec![0.0; self.n_shape_params()]
+    }
 }
 
 impl OcatLoss {
@@ -331,6 +341,15 @@ impl VarianceFn for OcatVariance {
     /// for ocat — see `OcatInner` for the family-specific `0.5·Dmu2` path.
     fn variance(&self, _mu: f64) -> f64 {
         1.0
+    }
+    fn d_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d2_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
     }
     // No shape-param sync needed — variance is μ- and threshold-free.
 }

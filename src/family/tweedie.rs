@@ -245,6 +245,20 @@ impl Loss for Tweedie {
         Some(out)
     }
 
+    fn sum_saturated_log_lik_dtheta(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        _scale: f64,
+        prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> Vec<f64> {
+        let ls = tweedie_ls_derivs(y, prior_w, self.phi, self.p);
+        if self.profile_p {
+            vec![ls.d_rho, ls.d_p * tweedie_dp_dtheta(self.p)]
+        } else {
+            vec![ls.d_rho]
+        }
+    }
+
     /// Packed `[ττ, τθ, θθ]` (`τ = log φ`, θ the p-transform), or `[ττ]` with
     /// p fixed, of `Σ wᵢ·lsᵢ` with `ls = y^(2−p)/((1−p)(2−p)φ) − log y + log W`.
     fn sum_saturated_log_lik_d2theta(

@@ -577,6 +577,15 @@ impl VarianceFn for TVariance {
     fn variance(&self, _mu: f64) -> f64 {
         self.sigma2
     }
+    fn d_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d2_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
     fn set_shape_params(&mut self, params: &[f64]) {
         // Sync `sigma2` from the first transformed param (log σ²). Ignores
         // the ν transform — variance doesn't depend on ν for scat.

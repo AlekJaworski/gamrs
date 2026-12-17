@@ -79,15 +79,21 @@ pub trait Loss {
     fn weighted_saturated_log_lik(&self, y: f64, w: f64, scale: f64) -> f64 {
         w * self.saturated_log_lik(y, scale)
     }
+    /// What [`Self::saturated_log_lik`] leaves out of `Σ log f(y)`: a number
+    /// fixed by the data, so no estimate needs it. Only the reported REML
+    /// carries it. Inside the search it would change the score's size, which
+    /// the stopping tolerance is measured against.
+    fn omitted_log_lik(
+        &self,
+        _y: ndarray::ArrayView1<f64>,
+        _prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> f64 {
+        0.0
+    }
     /// `∂D/∂μ` per observation. Used inside the PIRLS working response.
-    /// Default returns `2(y - μ)` for the Gaussian squared-error case.
-    fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
-        -2.0 * (y - mu)
-    }
-    /// `∂²D/∂μ²` per observation. Default `2.0` for Gaussian.
-    fn d2_loss_dmu(&self, _y: f64, _mu: f64) -> f64 {
-        2.0
-    }
+    fn d_loss_dmu(&self, y: f64, mu: f64) -> f64;
+    /// `∂²D/∂μ²` per observation.
+    fn d2_loss_dmu(&self, y: f64, mu: f64) -> f64;
     /// Known dispersion if any; `None` means "profile σ² from the fit"
     /// (Gaussian, Gamma); `Some(1.0)` means "σ² is fixed at 1" (Bernoulli,
     /// Poisson). This is what lets `ClosedFormEnvelopeScore` dispatch
@@ -400,19 +406,15 @@ pub trait Loss {
     /// [`shape_pair_index`]. The full analytic Hessian path subtracts
     /// this per axis pair (the `−ls2` row of mgcv `gam.fit5.r:1668`).
     ///
-    /// Default returns `vec![0.0; n_θ·(n_θ+1)/2]` — correct when
-    /// `saturated_log_lik` is θ-independent (Bernoulli/Poisson/Gaussian/
-    /// Ocat). Families with θ-dependent ls (TDist, NegBin, Tweedie via
-    /// φ-Hessian) MUST override or the Hessian's `∂²ls/∂θ²` term is
-    /// silently zeroed.
+    /// A family with shape parameters must supply it; the default refuses.
     fn sum_saturated_log_lik_d2theta(
         &self,
         _y: ndarray::ArrayView1<f64>,
         _scale: f64,
         _prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Vec<f64> {
-        let n_theta = self.n_shape_params();
-        vec![0.0; n_theta * (n_theta + 1) / 2]
+        assert_eq!(self.n_shape_params(), 0, "missing ∂²ls/∂θ²");
+        Vec::new()
     }
 
     /// `Σᵢ ∂ls(y_i; scale) / ∂θ_k` for k in 0..n_shape_params — the
@@ -421,11 +423,7 @@ pub trait Loss {
     /// `shape_aware/gradient.rs:343` subtracts this per shape axis (mgcv
     /// `gam.fit5.r:1668`, the `-ls$d1` row of the shape block).
     ///
-    /// Default returns `vec![0.0; n_shape]` — correct for any family whose
-    /// `saturated_log_lik` is θ-independent (ocat: ls≡0;
-    /// Bernoulli/Poisson/Gaussian: ls depends only on y/φ). Families with
-    /// θ-dependent ls (NegBin, scat/TDist, Tweedie shape derivatives) MUST
-    /// override.
+    /// A family with shape parameters must supply it; the default refuses.
     ///
     /// Prior weights are NOT applied here — the caller multiplies in
     /// `wt[i]` at the assembly step.
@@ -435,7 +433,8 @@ pub trait Loss {
         _scale: f64,
         _prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Vec<f64> {
-        vec![0.0; self.n_shape_params()]
+        assert_eq!(self.n_shape_params(), 0, "missing ∂ls/∂θ");
+        Vec::new()
     }
 
     /// Per-family rank adjustment applied at the score-formula's

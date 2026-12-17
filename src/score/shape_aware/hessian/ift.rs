@@ -442,19 +442,13 @@ where
             ));
         }
 
-        // ---- ls1, ls2 (saturated-LL gradient + Hessian over θ-shape only).
-        // Both are zero on ρ axes — ls is λ-independent.
-        let sum_dls = family.loss.sum_saturated_log_lik_dtheta(
-            self.y.view(),
-            1.0,
-            self.prior_weights.as_ref().map(|w| w.view()),
-        );
+        // ---- ls2: the saturated log-likelihood's Hessian over the shape axes.
+        // Zero on ρ axes: it is λ-independent.
         let sum_d2ls = family.loss.sum_saturated_log_lik_d2theta(
             self.y.view(),
             1.0,
             self.prior_weights.as_ref().map(|w| w.view()),
         );
-        debug_assert_eq!(sum_dls.len(), n_shape);
         debug_assert_eq!(sum_d2ls.len(), n_shape * (n_shape + 1) / 2);
         let mut ls2_full = Array2::<f64>::zeros((ntot, ntot));
         for a in 0..n_shape {
@@ -660,8 +654,6 @@ where
                 hess[[k, i]] = v;
             }
         }
-
-        let _ = sum_dls;
 
         // `Dp/(2φ)` with φ = e^τ: `∂²/∂τ² = Dp/(2φ)`, `∂²/∂τ∂x = −∂_x Dp/(2φ)`.
         if let Some(a) = family.loss.log_scale_shape_axis() {

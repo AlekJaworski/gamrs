@@ -179,7 +179,8 @@ def workloads() -> dict[str, tuple]:
             lambda family=family: gamrs.GAM(family).fit(x[:, 0], ys[family]), new[:, :1])
 
     for path in sorted(FIXTURES.glob("*.json")):
-        inputs = json.loads(path.read_text()).get("inputs", {})
+        fixture = json.loads(path.read_text())
+        inputs = fixture.get("inputs", {}) if isinstance(fixture, dict) else {}
         fit = fixture_fit(path.stem, inputs, Gam, CrTerm, ReTerm)
         if fit is not None:
             out[f"fixture/{path.stem}"] = (fit, np.array(inputs["x_train"], dtype=float)[:60])

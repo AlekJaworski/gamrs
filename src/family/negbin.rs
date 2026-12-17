@@ -279,6 +279,9 @@ impl VarianceFn for NegBinVariance {
     fn d2_variance(&self, _mu: f64) -> f64 {
         2.0 / self.theta
     }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
     fn set_shape_params(&mut self, params: &[f64]) {
         debug_assert_eq!(
             params.len(),

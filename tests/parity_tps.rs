@@ -156,10 +156,10 @@ fn thin_plate_terms_match_mgcv() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// REML never ends above mgcv's. Poisson's leaves out `Σ log(y!)`.
+/// REML never ends above mgcv's.
 #[test]
 fn the_search_ends_no_higher_than_mgcvs() {
-    for case in cases().iter().filter(|c| !c.name.contains("poisson")) {
+    for case in &cases() {
         let excess = fit(case).reml_value - case.mgcv.reml;
         assert!(excess < 1e-8, "{}: {excess:e} above mgcv", case.name);
     }

@@ -333,6 +333,7 @@ where
     let rho_hat = outer.theta.clone();
     let lambda_hat: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
     let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
+    let reml_value = outer.value - score.loss.omitted_log_lik(y, prior_weights);
 
     Ok(FittedGam {
         beta: final_fit.beta,
@@ -344,7 +345,7 @@ where
         n,
         n_iters: outer.iterations,
         converged: outer.converged && final_fit.converged,
-        reml_value: outer.value,
+        reml_value,
         predictor: prep.predictor,
         vcov,
         link_kind,
