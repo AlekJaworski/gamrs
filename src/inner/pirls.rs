@@ -8,6 +8,7 @@ use crate::error::{GamrsError, Result};
 use crate::family::Family;
 use crate::traits::{InnerSolver, Link, Loss, VarianceFn};
 
+use super::split::SplitDesign;
 use super::{
     add_penalty, beta_sbeta, factor_and_solve, halve_until_valid, CholeskySolver, GaussianInnerFit,
     LinearSolver,
@@ -101,14 +102,13 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
     fn pirls_loop(
         &self,
         s_total: Array2<f64>,
-        rho: &Array1<f64>,
+        _rho: &Array1<f64>,
         beta_warm: Option<&Array1<f64>>,
     ) -> Result<GaussianInnerFit<S>> {
         // `lambda_eff = 1` since `s_total` already absorbs the per-term λ_j;
         // every `λ · S` site below now reads as `1 · s_total`. Kept named
         // for readability of the mgcv-equivalent algebra.
         let lambda = 1.0_f64;
-        let _ = rho; // rho is captured here via s_total; explicit token kept for grep clarity
         let n = self.x_design.nrows();
         let p = self.x_design.ncols();
         let xs = self.x_design.split();
@@ -150,86 +150,16 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         // against the previously-accepted state.
         let mut pdev = dev + lambda * beta_sbeta(&s_total, &beta);
 
-        // Newton observed-info IRLS opt-in. Mirrors mgcv R `gam.fit4.r:368-369`
-        // (which computes `w = dd$Deta2·0.5`, `z = η − D'_η/D''_η` directly
-        // from η-coord deviance derivatives) — algebraically identical to
-        // mgcv's `gam.fit3.r` Newton path
-        //   `w = wf·α`,  `z = η + (y-μ)·g'(μ)/α`,
-        //   wf = 1/(V·g'²),  α = 1 + (y-μ)·(V'/V + g''/g')
-        // (port of mgcv_rust `pirls/row_step.rs::compute_irls_wz` with
-        // `use_fisher=false`), with the per-row Fisher fallback when α ≤ 0
-        // (gam.fit4.r:392-399 sets `w[!good]=0` analogously; the wf form
-        // keeps the row's information but reverts to Fisher curvature for
-        // that row).
-        //
-        // Why this matters for the REML score: at convergence the inner
-        // step's normal equation is `X'·W·(z − X·β) = 0`. Under Newton-IRLS,
-        // each row contributes `W·(z-η) = (y-μ)/(V·g'(μ))`, i.e.
-        // `X' W (z - η) = -½ · X' D'_η = -½ · dD/dβ`, so β satisfies
-        // `dD(β)/dβ = 0` — the **deviance** is β-stationary. The Fisher
-        // fallback rows (α ≤ 0) preserve this identity:
-        //   w·(z-η) = wf · (y-μ)·g' = (y-μ)/(V·g') as well. The score-side
-        // REML formula uses Newton `log|H|` and Newton-A⁻¹ in the IFT
-        // formula; the envelope theorem therefore requires the deviance to
-        // be β-stationary, which Newton-IRLS delivers. Fisher-IRLS
-        // converges to the same fixed point in the limit but with a
-        // different per-iter residual, and on the `log θ` axis of the
-        // NegBin shape gradient the leftover gap shows up as 6-23% rel-err
-        // vs FD-of-score (boundary test
-        // `negbin_multismooth_analytic_grad_matches_fd`). Switching the
-        // inner working-weight to Newton closes that gap because the
-        // inner-vs-score curvature match becomes exact.
         let use_newton = self.family.loss.use_newton_irls();
         for it in 0..self.opts.max_iters {
-            // PIRLS step: build (z, W) per row.
-            //   **Observed pair**: families overriding `irls_observed_pair`
-            //     get full control of (W, z) per row. TDist uses this to
-            //     route through mgcv R's `gam.fit4.r:368-399` observed-W
-            //     formula so `fit.a_factor` carries A_obs — what the
-            //     Level-2 analytic Hessian assumes.
-            //   Fisher: w = prior/(V·g'²),          z = η + (y-μ)·g'(μ)
-            //   Newton: w = wf·α·prior (PSD: α>0), z = η + (y-μ)·g'(μ)/α
-            //           Fisher fallback when α ≤ 0:
-            //             w = wf·prior,            z = η + (y-μ)·g'(μ)
-            //   where wf = 1/(V·g'²), α = 1 + (y-μ)·(V'/V + g''/g').
-            if let Some((w_obs, z_obs)) = self.family.loss.irls_observed_pair(
-                self.y.view(),
-                mu.view(),
-                eta.view(),
-                prior_w.view(),
-            ) {
-                // Use assign (a memcpy, SIMD-vectorised) instead of indexed
-                // for-loop (which bounds-checks every element and may not
-                // autovectorise).
-                working_weights.assign(&w_obs);
-                working_response.assign(&z_obs);
-            } else {
-                for i in 0..n {
-                    let mu_i = mu[i];
-                    let var_i = self.family.variance.variance(mu_i).max(1e-300);
-                    let g_prime_mu = self.family.link.d_link_dmu(mu_i);
-                    let wf = 1.0 / (var_i * g_prime_mu * g_prime_mu);
-                    if !use_newton {
-                        working_weights[i] = prior_w[i] * wf;
-                        working_response[i] = eta[i] + (self.y[i] - mu_i) * g_prime_mu;
-                        continue;
-                    }
-                    let v_prime = self.family.variance.d_variance(mu_i);
-                    let v1n = v_prime / var_i;
-                    let g_double_prime = self.family.link.d2_link_dmu(mu_i);
-                    let g2n = g_double_prime / g_prime_mu;
-                    let c_resid = self.y[i] - mu_i;
-                    let alpha = 1.0 + c_resid * (v1n + g2n);
-                    if alpha > 0.0 && alpha.is_finite() {
-                        working_weights[i] = prior_w[i] * wf * alpha;
-                        working_response[i] = eta[i] + c_resid * g_prime_mu / alpha;
-                    } else {
-                        // Per-row Fisher fallback (mgcv R `gam.fit4.r:392-399`).
-                        working_weights[i] = prior_w[i] * wf;
-                        working_response[i] = eta[i] + c_resid * g_prime_mu;
-                    }
-                }
-            }
+            self.fill_working_pair(
+                &mu,
+                &eta,
+                &prior_w,
+                use_newton,
+                &mut working_weights,
+                &mut working_response,
+            );
 
             let (beta_trial, factor_trial) = {
                 let (mut a, xtwz) = xs.xtwx_xtwz(working_weights.view(), working_response.view());
@@ -243,48 +173,8 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                 (b, factor)
             };
 
-            // mgcv-exact three-guard step-halving (gam.fit3.r:382-441).
-            // See `halve_until_valid` for the guard sequence; the validity
-            // predicate (`eta_mu_valid`) is generic via the Loss trait so
-            // the same halving serves every family in the PIRLS path.
-            let pdev_old = pdev;
-            let iter_one = it == 0;
-            let beta_try0 = beta_trial.clone();
-            let eta_try0 = xs.dot_vec(beta_try0.view());
-            let mu_try0: Array1<f64> = eta_try0
-                .iter()
-                .map(|&e| self.family.link.inverse_link(e))
-                .collect();
-            let dev_try0 = self.compute_deviance(&mu_try0, &prior_w);
-            let pdev_try0 = dev_try0 + lambda * beta_sbeta(&s_total, &beta_try0);
-
-            let recompute = |b: &Array1<f64>| {
-                let e = xs.dot_vec(b.view());
-                let m: Array1<f64> = e
-                    .iter()
-                    .map(|&ev| self.family.link.inverse_link(ev))
-                    .collect();
-                let d = self.compute_deviance(&m, &prior_w);
-                let pd = d + lambda * beta_sbeta(&s_total, b);
-                (e, d, pd, Some(m))
-            };
-            let is_invalid = |e: &Array1<f64>, m: Option<&Array1<f64>>| -> bool {
-                let m = m.expect("PIRLS halving always provides μ");
-                !self.eta_mu_valid(e, m)
-            };
-
-            let (beta_try, eta_try, dev_try, pdev_try, mu_try_opt, accepted) = halve_until_valid(
-                beta_try0,
-                &beta,
-                eta_try0,
-                dev_try0,
-                pdev_try0,
-                Some(mu_try0),
-                pdev_old,
-                iter_one,
-                recompute,
-                is_invalid,
-            );
+            let (beta_try, eta_try, dev_try, pdev_try, mu_try_opt, accepted) =
+                self.halve_step(&xs, &prior_w, &s_total, beta_trial, &beta, pdev, it == 0);
 
             if accepted {
                 let dev_change = (dev - dev_try).abs() / (dev.abs() + 1e-30);
@@ -313,17 +203,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         // current (zero) β so the score still receives a usable factor.
         let a_factor = match a_factor_opt {
             Some(f) => f,
-            None => {
-                // Rebuild A at the current β and factor it — initial β=0
-                // makes this `X' diag(prior) X + λS` for unweighted PIRLS.
-                let mut a = xs.xtwx(prior_w.view());
-                add_penalty(&mut a, &s_total, lambda);
-                let max_diag = a.diag().iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
-                for i in 0..p {
-                    a[[i, i]] += 1e-12 * max_diag;
-                }
-                S::factorize(a)?
-            }
+            None => self.factor_at_prior(&xs, &prior_w, &s_total)?,
         };
 
         // Final pass: refresh `(working_weights, working_response)` AT the
@@ -335,6 +215,167 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         // Fisher (β converged ⇒ μ unchanged ⇒ same (w, z)), load-bearing
         // for Newton and observed-pair paths (the A⁻¹ materialised in
         // `compute_tk_kkt_inputs` and `fit.a_factor` is built from the SAME μ).
+        self.fill_working_pair(
+            &mu,
+            &eta,
+            &prior_w,
+            use_newton,
+            &mut working_weights,
+            &mut working_response,
+        );
+
+        let (a_factor, a_weights) =
+            self.score_factor(&xs, &eta, &prior_w, &s_total, a_factor, &working_weights);
+
+        let fisher = self.fisher_pair(&xs, &eta, &prior_w, &s_total);
+
+        // For PIRLS at convergence: rss-like quantity for downstream code is
+        // the working-RSS `Σ W·(z - X·β)²`, which mgcv calls `dev_num` (it
+        // matches the GLM deviance at convergence for canonical links).
+        let mut working_rss = 0.0;
+        for i in 0..n {
+            let r = working_response[i] - eta[i];
+            working_rss += working_weights[i] * r * r;
+        }
+
+        let dw_deta = self.dw_deta(&mu, &prior_w);
+
+        Ok(GaussianInnerFit::<S> {
+            beta,
+            eta,
+            mu,
+            working_weights,
+            working_response,
+            deviance: dev,
+            rss: working_rss,
+            n,
+            p,
+            iterations: iters_used,
+            converged,
+            a_factor,
+            a_weights,
+            fisher,
+            // Built lazily by the score: an O(p³) eigh per inner fit here
+            // cost 25-30× on NegBin.
+            log_det_h_override: None,
+            tk_kkt_inputs: None,
+            dw_deta: Some(dw_deta),
+            x_design: Some(self.x_design.clone()),
+            a_inv_cache: Default::default(),
+        })
+    }
+
+    /// mgcv-exact three-guard step-halving (gam.fit3.r:382-441).
+    /// See `halve_until_valid` for the guard sequence; the validity
+    /// predicate (`eta_mu_valid`) is generic via the Loss trait so
+    /// the same halving serves every family in the PIRLS path.
+    fn halve_step(
+        &self,
+        xs: &SplitDesign<'_>,
+        prior_w: &Array1<f64>,
+        s_total: &Array2<f64>,
+        beta_trial: Array1<f64>,
+        beta: &Array1<f64>,
+        pdev_old: f64,
+        iter_one: bool,
+    ) -> (
+        Array1<f64>,
+        Array1<f64>,
+        f64,
+        f64,
+        Option<Array1<f64>>,
+        bool,
+    ) {
+        let lambda = 1.0_f64;
+        let beta_try0 = beta_trial;
+        let eta_try0 = xs.dot_vec(beta_try0.view());
+        let mu_try0: Array1<f64> = eta_try0
+            .iter()
+            .map(|&e| self.family.link.inverse_link(e))
+            .collect();
+        let dev_try0 = self.compute_deviance(&mu_try0, prior_w);
+        let pdev_try0 = dev_try0 + lambda * beta_sbeta(s_total, &beta_try0);
+
+        let recompute = |b: &Array1<f64>| {
+            let e = xs.dot_vec(b.view());
+            let m: Array1<f64> = e
+                .iter()
+                .map(|&ev| self.family.link.inverse_link(ev))
+                .collect();
+            let d = self.compute_deviance(&m, prior_w);
+            let pd = d + lambda * beta_sbeta(s_total, b);
+            (e, d, pd, Some(m))
+        };
+        let is_invalid = |e: &Array1<f64>, m: Option<&Array1<f64>>| -> bool {
+            let m = m.expect("PIRLS halving always provides μ");
+            !self.eta_mu_valid(e, m)
+        };
+
+        halve_until_valid(
+            beta_try0,
+            beta,
+            eta_try0,
+            dev_try0,
+            pdev_try0,
+            Some(mu_try0),
+            pdev_old,
+            iter_one,
+            recompute,
+            is_invalid,
+        )
+    }
+
+    /// PIRLS step: build (z, W) per row.
+    ///   **Observed pair**: families overriding `irls_observed_pair`
+    ///     get full control of (W, z) per row. TDist uses this to
+    ///     route through mgcv R's `gam.fit4.r:368-399` observed-W
+    ///     formula so `fit.a_factor` carries A_obs — what the
+    ///     Level-2 analytic Hessian assumes.
+    ///   Fisher: w = prior/(V·g'²),          z = η + (y-μ)·g'(μ)
+    ///   Newton: w = wf·α·prior (PSD: α>0), z = η + (y-μ)·g'(μ)/α
+    ///           Fisher fallback when α ≤ 0:
+    ///             w = wf·prior,            z = η + (y-μ)·g'(μ)
+    ///   where wf = 1/(V·g'²), α = 1 + (y-μ)·(V'/V + g''/g').
+    ///
+    /// Newton observed-info IRLS opt-in. Mirrors mgcv R `gam.fit4.r:368-369`
+    /// (which computes `w = dd$Deta2·0.5`, `z = η − D'_η/D''_η` directly
+    /// from η-coord deviance derivatives) — algebraically identical to
+    /// mgcv's `gam.fit3.r` Newton path
+    ///   `w = wf·α`,  `z = η + (y-μ)·g'(μ)/α`,
+    ///   wf = 1/(V·g'²),  α = 1 + (y-μ)·(V'/V + g''/g')
+    /// (port of mgcv_rust `pirls/row_step.rs::compute_irls_wz` with
+    /// `use_fisher=false`), with the per-row Fisher fallback when α ≤ 0
+    /// (gam.fit4.r:392-399 sets `w[!good]=0` analogously; the wf form
+    /// keeps the row's information but reverts to Fisher curvature for
+    /// that row).
+    ///
+    /// Why this matters for the REML score: at convergence the inner
+    /// step's normal equation is `X'·W·(z − X·β) = 0`. Under Newton-IRLS,
+    /// each row contributes `W·(z-η) = (y-μ)/(V·g'(μ))`, i.e.
+    /// `X' W (z - η) = -½ · X' D'_η = -½ · dD/dβ`, so β satisfies
+    /// `dD(β)/dβ = 0` — the **deviance** is β-stationary. The Fisher
+    /// fallback rows (α ≤ 0) preserve this identity:
+    ///   w·(z-η) = wf · (y-μ)·g' = (y-μ)/(V·g') as well. The score-side
+    /// REML formula uses Newton `log|H|` and Newton-A⁻¹ in the IFT
+    /// formula; the envelope theorem therefore requires the deviance to
+    /// be β-stationary, which Newton-IRLS delivers. Fisher-IRLS
+    /// converges to the same fixed point in the limit but with a
+    /// different per-iter residual, and on the `log θ` axis of the
+    /// NegBin shape gradient the leftover gap shows up as 6-23% rel-err
+    /// vs FD-of-score (boundary test
+    /// `negbin_multismooth_analytic_grad_matches_fd`). Switching the
+    /// inner working-weight to Newton closes that gap because the
+    /// inner-vs-score curvature match becomes exact.
+    fn fill_working_pair(
+        &self,
+        mu: &Array1<f64>,
+        eta: &Array1<f64>,
+        prior_w: &Array1<f64>,
+        use_newton: bool,
+        working_weights: &mut Array1<f64>,
+        working_response: &mut Array1<f64>,
+    ) {
+        let n = mu.len();
         if let Some((w_obs, z_obs)) = self.family.loss.irls_observed_pair(
             self.y.view(),
             mu.view(),
@@ -369,56 +410,95 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                 }
             }
         }
+    }
 
-        // Make `a_factor` the matrix the SCORE should differentiate.
-        //
-        // Everything downstream — `log_det_a`, `trace_a_inv`, `a_inv`, and so
-        // the gradient's `h_diag` and IFT bracket — reads this one factor, so
-        // rebuilding it here is the single seam that keeps the criterion and
-        // all of its derivatives consistent. The loop's factor was built from
-        // the working weight, which for an observed→expected switch family is
-        // NOT the Hessian of the penalised deviance on the outlier rows (and
-        // is one μ-step stale besides — the final pass above refreshed
-        // `working_weights` but not the factor).
-        //
-        // Cholesky can legitimately fail here: negative rows are the point,
-        // and mgcv's own rule is that individual `w_i < 0` are fine only while
-        // `X'WX + E'E` stays PD (`gdi.c`'s `pls_fit1` returns `n < 0`
-        // otherwise and `gam.fit4.r` retries with Fisher). On failure we keep
-        // the loop's factor, which is that same fallback.
-        // Keep the factor and the weights it was built from together — see
-        // `GaussianInnerFit::a_weights`.
-        let (a_factor, a_weights) =
-            match family_observed_score_weights(&self.family, &self.y, &eta, &prior_w) {
-                Some(w_score) => {
-                    let mut a = xs.xtwx(w_score.view());
-                    add_penalty(&mut a, &s_total, lambda);
-                    // This factorisation IS the PD decision now: mgcv permits
-                    // negative `w_i` but needs `X'WX + E'E` positive definite
-                    // overall (`gdi.c`'s `pls_fit1` returns n < 0 otherwise and
-                    // `gam.fit4.r` retries with Fisher). On failure we keep the
-                    // working-weight factor, which is that same fallback — and
-                    // it means the objective changed mid-optimisation, so it is
-                    // counted rather than silently taken.
-                    match S::factorize(a) {
-                        Ok(f) => {
-                            OBS_PD_OK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            (f, w_score)
-                        }
-                        Err(_) => {
-                            OBS_PD_FALLBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            (a_factor, working_weights.clone())
-                        }
+    /// Rebuild A at the current β and factor it — initial β=0
+    /// makes this `X' diag(prior) X + λS` for unweighted PIRLS.
+    fn factor_at_prior(
+        &self,
+        xs: &SplitDesign<'_>,
+        prior_w: &Array1<f64>,
+        s_total: &Array2<f64>,
+    ) -> Result<S::Factorization> {
+        let lambda = 1.0_f64;
+        let p = s_total.nrows();
+        let mut a = xs.xtwx(prior_w.view());
+        add_penalty(&mut a, s_total, lambda);
+        let max_diag = a.diag().iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
+        for i in 0..p {
+            a[[i, i]] += 1e-12 * max_diag;
+        }
+        S::factorize(a)
+    }
+
+    /// Make `a_factor` the matrix the SCORE should differentiate.
+    ///
+    /// Everything downstream — `log_det_a`, `trace_a_inv`, `a_inv`, and so
+    /// the gradient's `h_diag` and IFT bracket — reads this one factor, so
+    /// rebuilding it here is the single seam that keeps the criterion and
+    /// all of its derivatives consistent. The loop's factor was built from
+    /// the working weight, which for an observed→expected switch family is
+    /// NOT the Hessian of the penalised deviance on the outlier rows (and
+    /// is one μ-step stale besides — the final pass above refreshed
+    /// `working_weights` but not the factor).
+    ///
+    /// Cholesky can legitimately fail here: negative rows are the point,
+    /// and mgcv's own rule is that individual `w_i < 0` are fine only while
+    /// `X'WX + E'E` stays PD (`gdi.c`'s `pls_fit1` returns `n < 0`
+    /// otherwise and `gam.fit4.r` retries with Fisher). On failure we keep
+    /// the loop's factor, which is that same fallback.
+    /// Keep the factor and the weights it was built from together — see
+    /// `GaussianInnerFit::a_weights`.
+    fn score_factor(
+        &self,
+        xs: &SplitDesign<'_>,
+        eta: &Array1<f64>,
+        prior_w: &Array1<f64>,
+        s_total: &Array2<f64>,
+        a_factor: S::Factorization,
+        working_weights: &Array1<f64>,
+    ) -> (S::Factorization, Array1<f64>) {
+        let lambda = 1.0_f64;
+        match family_observed_score_weights(&self.family, &self.y, eta, prior_w) {
+            Some(w_score) => {
+                let mut a = xs.xtwx(w_score.view());
+                add_penalty(&mut a, s_total, lambda);
+                // This factorisation IS the PD decision now: mgcv permits
+                // negative `w_i` but needs `X'WX + E'E` positive definite
+                // overall (`gdi.c`'s `pls_fit1` returns n < 0 otherwise and
+                // `gam.fit4.r` retries with Fisher). On failure we keep the
+                // working-weight factor, which is that same fallback — and
+                // it means the objective changed mid-optimisation, so it is
+                // counted rather than silently taken.
+                match S::factorize(a) {
+                    Ok(f) => {
+                        OBS_PD_OK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        (f, w_score)
+                    }
+                    Err(_) => {
+                        OBS_PD_FALLBACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        (a_factor, working_weights.clone())
                     }
                 }
-                None => (a_factor, working_weights.clone()),
-            };
+            }
+            None => (a_factor, working_weights.clone()),
+        }
+    }
 
-        // The Fisher pair for edf / vcov — see `GaussianInnerFit::fisher`.
-        // Built here because this is where the family and the penalty are both
-        // in hand; costs one extra p×p assembly + factorisation per inner fit,
-        // and p is the basis dimension.
-        let fisher = if !self.opts.want_fisher {
+    /// The Fisher pair for edf / vcov — see `GaussianInnerFit::fisher`.
+    /// Built here because this is where the family and the penalty are both
+    /// in hand; costs one extra p×p assembly + factorisation per inner fit,
+    /// and p is the basis dimension.
+    fn fisher_pair(
+        &self,
+        xs: &SplitDesign<'_>,
+        eta: &Array1<f64>,
+        prior_w: &Array1<f64>,
+        s_total: &Array2<f64>,
+    ) -> Option<(S::Factorization, Array1<f64>)> {
+        let lambda = 1.0_f64;
+        let n = eta.len();
+        if !self.opts.want_fisher {
             None
         } else {
             self.family
@@ -439,52 +519,31 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                 .filter(|w| w.iter().all(|v| v.is_finite()))
                 .and_then(|w_f| {
                     let mut a = xs.xtwx(w_f.view());
-                    add_penalty(&mut a, &s_total, lambda);
+                    add_penalty(&mut a, s_total, lambda);
                     S::factorize(a).ok().map(|f| (f, w_f))
                 })
-        };
-
-        // For PIRLS at convergence: rss-like quantity for downstream code is
-        // the working-RSS `Σ W·(z - X·β)²`, which mgcv calls `dev_num` (it
-        // matches the GLM deviance at convergence for canonical links).
-        let mut working_rss = 0.0;
-        for i in 0..n {
-            let r = working_response[i] - eta[i];
-            working_rss += working_weights[i] * r * r;
         }
+    }
 
-        // **Newton log|H| and Tk·KK' are computed LAZILY by consumers** —
-        // not here. Port of mgcv_rust `src/pirls/mod.rs::fit_pirls_cached`
-        // (lines 1020-1240): mgcv_rust's PIRLS returns only `(β, μ,
-        // working_weights)` and the REML score evaluator builds Newton-A
-        // pieces at gradient time (mgcv_rust `src/reml/mod.rs:460-483`
-        // for log|H|; `src/reml/mod.rs:2347-2487` for Tk·KK'). Doing it
-        // here was an O(p³) eigh per inner fit — 25-30× perf regression
-        // on the NegBin bench. See `super::pirls::lazy_newton_log_det_h`
-        // and `super::pirls::lazy_tk_kkt_inputs` for the moved code.
-        let log_det_h_override: Option<f64> = None;
-        let tk_kkt_inputs: Option<super::TkKKTInputs> = None;
-        // Keep `rho` referenced (was previously consumed by
-        // `compute_tk_kkt_inputs(... rho)` — kept for grep-symmetry).
-        let _ = rho;
-
-        // Per-obs `∂W/∂η` for the analytic outer-Newton Hessian's W-chain
-        // term. **Always the Fisher W derivative** — `W_F(μ) = prior_w /
-        // (V(μ)·g'(μ)²)` — even when `use_newton_irls = true`. The
-        // analytic Hessian consumer is `EnvelopeScore` which is only
-        // wired for canonical-link families (Bernoulli, Poisson, Gamma+inv,
-        // Gaussian — all Fisher == Newton) and for InverseGaussian + log
-        // (Newton-IRLS, but the test floor stays below the Newton vs
-        // Fisher H gap so the simpler Fisher derivative is correct
-        // enough). The shape-aware path (NegBin, scat, Tweedie) does not
-        // read `dw_deta`. Keeping the FD on the Fisher form makes the
-        // `VarianceFn::d_variance` default-zero impls work for canonical
-        // families without subtle mis-scaling.
-        //
-        // We differentiate THAT function — not a hand-expanded `V'/V +
-        // 2g''/g'` form — by a tight central difference in μ, then chain
-        // through `dμ/dη = 1/g'(μ)`. The FD here only calls `variance` /
-        // `d_link_dmu`, both always correct.
+    /// Per-obs `∂W/∂η` for the analytic outer-Newton Hessian's W-chain
+    /// term. **Always the Fisher W derivative** — `W_F(μ) = prior_w /
+    /// (V(μ)·g'(μ)²)` — even when `use_newton_irls = true`. The
+    /// analytic Hessian consumer is `EnvelopeScore` which is only
+    /// wired for canonical-link families (Bernoulli, Poisson, Gamma+inv,
+    /// Gaussian — all Fisher == Newton) and for InverseGaussian + log
+    /// (Newton-IRLS, but the test floor stays below the Newton vs
+    /// Fisher H gap so the simpler Fisher derivative is correct
+    /// enough). The shape-aware path (NegBin, scat, Tweedie) does not
+    /// read `dw_deta`. Keeping the FD on the Fisher form makes the
+    /// `VarianceFn::d_variance` default-zero impls work for canonical
+    /// families without subtle mis-scaling.
+    ///
+    /// We differentiate THAT function — not a hand-expanded `V'/V +
+    /// 2g''/g'` form — by a tight central difference in μ, then chain
+    /// through `dμ/dη = 1/g'(μ)`. The FD here only calls `variance` /
+    /// `d_link_dmu`, both always correct.
+    fn dw_deta(&self, mu: &Array1<f64>, prior_w: &Array1<f64>) -> Array1<f64> {
+        let n = mu.len();
         let mut dw_deta = Array1::<f64>::zeros(n);
         let w_of_mu = |m: f64, pw: f64| -> f64 {
             let v = self.family.variance.variance(m).max(1e-300);
@@ -500,28 +559,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
             let dw_dmu = (w_of_mu(mu_i + hmu, pw) - w_of_mu(mu_i - hmu, pw)) / (2.0 * hmu);
             dw_deta[i] = dw_dmu / g_prime; // dμ/dη = 1/g'(μ)
         }
-
-        Ok(GaussianInnerFit::<S> {
-            beta,
-            eta,
-            mu,
-            working_weights,
-            working_response,
-            deviance: dev,
-            rss: working_rss,
-            n,
-            p,
-            iterations: iters_used,
-            converged,
-            a_factor,
-            a_weights,
-            fisher,
-            log_det_h_override,
-            tk_kkt_inputs,
-            dw_deta: Some(dw_deta),
-            x_design: Some(self.x_design.clone()),
-            a_inv_cache: Default::default(),
-        })
+        dw_deta
     }
 
     fn compute_deviance(&self, mu: &Array1<f64>, prior_w: &Array1<f64>) -> f64 {
