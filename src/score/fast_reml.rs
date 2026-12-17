@@ -33,7 +33,6 @@ pub struct FastRemlGaussianScore {
     /// Range columns of each penalty in the reparametrised basis.
     ranges: Vec<Range<usize>>,
     /// All columns of each penalised term.
-    blocks: Vec<Range<usize>>,
     mp: usize,
     n: usize,
     /// A known scale takes `log φ` out of θ.
@@ -45,7 +44,8 @@ pub struct FastRemlFit {
     pub beta: Array1<f64>,
     pub h_inv: Array2<f64>,
     pub edf_total: f64,
-    pub edf_per_term: Array1<f64>,
+    /// Diagonal of `H⁻¹X'WX`: each coefficient's edf.
+    pub f_diag: Array1<f64>,
     pub rss: f64,
 }
 
@@ -79,7 +79,6 @@ impl FastRemlGaussianScore {
 
         let mut t = Array2::<f64>::eye(p);
         let mut ranges = Vec::with_capacity(s_list.len());
-        let mut blocks = Vec::with_capacity(s_list.len());
         let mut covered = vec![false; p];
         for (s_j, &rank) in s_list.iter().zip(rank_s_list) {
             let rows: Vec<usize> = (0..p)
@@ -108,7 +107,6 @@ impl FastRemlGaussianScore {
                 }
             }
             ranges.push(first..first + rank);
-            blocks.push(first..last + 1);
         }
         let xtwx = t.t().dot(&xtwx).dot(&t);
         let xtwy = t.t().dot(&xtwy);
@@ -118,7 +116,6 @@ impl FastRemlGaussianScore {
             xtwy,
             ytwy,
             ranges,
-            blocks,
             mp,
             n,
             known_scale: None,
@@ -182,16 +179,11 @@ impl FastRemlGaussianScore {
     /// β̂, `H⁻¹`, edf and the RSS at `rho`, mapped back to the design basis.
     pub fn fit_at(&self, rho: ArrayView1<f64>) -> Result<FastRemlFit> {
         let sol = self.solve(rho)?;
-        let edf_per_term = self
-            .blocks
-            .iter()
-            .map(|b| b.clone().map(|i| sol.f[[i, i]]).sum())
-            .collect();
         Ok(FastRemlFit {
             beta: self.t.dot(&sol.beta),
             h_inv: self.t.dot(&sol.h_inv).dot(&self.t.t()),
             edf_total: sol.f.diag().sum(),
-            edf_per_term,
+            f_diag: sol.f.diag().to_owned(),
             rss: sol.rss,
         })
     }

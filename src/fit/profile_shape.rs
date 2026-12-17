@@ -149,8 +149,7 @@ where
         family_final.loss.fixed_dispersion().unwrap_or(scale),
     );
     let lambda_vec: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
-    let edf_per_term =
-        compute_edf_per_term(&prep.s_list, &rho_hat, prep.x_design.ncols(), &final_fit);
+    let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
 
     let shape_params = if outer.theta.len() > n_terms {
         outer.theta.slice(ndarray::s![n_terms..]).to_owned()

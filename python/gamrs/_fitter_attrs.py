@@ -10,7 +10,7 @@ from typing import Any, Optional, Sequence, Union
 import numpy as np
 
 from ._fitter_terms import ArrayLike
-from ._low_level import CrStableTerm, ParametricTerm, ReTerm, ScTerm, TeScTerm, TeTerm, Term
+from ._low_level import CrStableTerm, ParametricTerm, ReTerm, ScTerm, TeScTerm, TeTerm, Term, TpsTerm
 from ._stubs import GamSummary
 
 
@@ -226,6 +226,7 @@ class GamAttributes:
                     "te_sc" if isinstance(t, TeScTerm) else
                     "sc" if isinstance(t, ScTerm) else
                     "re" if isinstance(t, ReTerm) else
+                    "tp" if isinstance(t, TpsTerm) else
                     "cr_stable" if isinstance(t, CrStableTerm) else "cr"
                     for t in self.terms
                 ],

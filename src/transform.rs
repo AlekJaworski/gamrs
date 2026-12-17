@@ -299,7 +299,7 @@ pub(crate) fn apply_sweep_drop(
 }
 
 /// R's `colMeans`: the sum to extended precision, then divided by `n`.
-fn r_mean(x: ArrayView1<f64>) -> f64 {
+pub(crate) fn r_mean(x: ArrayView1<f64>) -> f64 {
     let n = x.len() as f64;
     let (hi, lo) = two_sum(x.iter().copied());
     let q = hi / n;

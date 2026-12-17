@@ -16,8 +16,8 @@ smoothing parameters by different criteria outside the Gaussian family. Compare
 In the R call:
 
 - Give `method = "REML"`. `gam()` uses GCV by default.
-- Give `bs = "cr"`. mgcv's `s(x)` is a thin-plate spline (`bs = "tp"`);
-  gamrs's default is a cubic regression spline.
+- Match the basis. mgcv's `s(x)` is a thin-plate spline, `TpsTerm("x")` here;
+  gamrs's default, `CrTerm("x")`, is `s(x, bs = "cr")`.
 - Give the same `k` on both sides.
 - For `te()` and `ti()`, the margins are `"cr"` in both.
 

@@ -96,9 +96,9 @@ g = Gam(terms=[
 ## 4. Thin-plate splines (2-D smooths)
 
 An isotropic smooth, for two predictors that share a scale (lat/lon, xy
-coordinates). It is not mgcv's `s(x0, x1, bs="tp")` yet and warns when fitted:
-the fit depends on the order of the rows and over-fits flat surfaces. Where
-the result has to match mgcv, use `TeTerm`.
+coordinates): mgcv's `s(lat, lon, bs="tp")`. Use `TeTerm` for predictors on
+different scales. One column works too (`TpsTerm("x")`, mgcv's default
+`s(x)`), and `k` defaults to mgcv's 10, 30 or 110 for 1, 2 or 3 columns.
 
 ```python
 from gamrs import TpsTerm

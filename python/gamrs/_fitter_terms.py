@@ -22,6 +22,7 @@ from ._low_level import (
     Term,
     TiTerm,
     TpsTerm,
+    tps_k,
 )
 
 
@@ -153,6 +154,7 @@ def _resolve_term_cols(term: Term, col_names: Sequence[str]) -> Term:
 def _term_ks(term_objs: Sequence[Term]) -> list[int]:
     return [
         t.k if isinstance(t, (CrTerm, CrStableTerm, ScTerm)) else
+        tps_k(t) if isinstance(t, TpsTerm) else
         (t.k[0] * t.k[1] if isinstance(t, (TeTerm, TeScTerm)) else 0)
         for t in term_objs
     ]
@@ -179,9 +181,9 @@ def _term_label(t: Term, cols: Sequence[str]) -> str:
 def _n_penalties(t: Term, select: bool) -> int:
     """Smoothing parameters a term gets: one per margin, plus ``select``'s
     null-space penalty on terms whose penalty leaves directions free (a
-    random effect's and gamrs's thin-plate penalty are full rank)."""
+    random effect's is full rank)."""
     n = len(t.cols) if isinstance(t, (TeTerm, TeScTerm, TeMultiTerm, TiTerm)) else 1
-    return n + int(select and not isinstance(t, (ReTerm, TpsTerm)))
+    return n + int(select and not isinstance(t, ReTerm))
 
 
 class GamTerms:

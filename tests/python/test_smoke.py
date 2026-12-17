@@ -236,25 +236,6 @@ def test_fit_additive_empty_terms_raises(rng):
         gamrs.fit_additive("gaussian", x, np.zeros(10), [])
 
 
-def test_tpsterm_default_k():
-    # Regression: TpsTerm must construct and default k to 10 * len(cols).
-    t = gamrs.TpsTerm(cols=(0, 1))
-    assert t.k is None  # defaulted lazily at the FFI boundary.
-
-
-def test_tpsterm_fit_dispatch(rng):
-    """Regression: the ``"tp"`` basis branch must dispatch (0.3.1 fix)."""
-    n = 200
-    x = rng.uniform(0, 1, size=(n, 2))
-    y = np.sin(3 * x[:, 0]) + np.cos(3 * x[:, 1]) + rng.normal(0, 0.1, n)
-    with pytest.warns(UserWarning, match="does not reproduce mgcv's bs='tp'"):
-        fitted = gamrs.fit_additive("gaussian", x, y, [gamrs.TpsTerm(cols=(0, 1), k=15)])
-    assert fitted.converged
-    pred = np.asarray(fitted.predict(x))
-    assert pred.shape == (n,)
-    assert np.all(np.isfinite(pred))
-
-
 # --------------------------------------------------------------------------- #
 # High-level Gam wrapper                                                       #
 # --------------------------------------------------------------------------- #

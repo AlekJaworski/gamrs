@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-use crate::design::{penalty_space, shared_coef_groups, PreparedDesign};
+use crate::design::{penalised_terms, penalty_space, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::{elf_identity, ElfLoss};
 use crate::inner::{ArmijoElfInner, ArmijoElfOpts, DesignMatrix, GaussianInnerFit, LinearSolver};
@@ -340,9 +340,9 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
         .xtwx(fit.a_weights.view());
     let f_diag = (fit.a_inv_ref() * &xtwx).sum_axis(Axis(1));
     let edf = f_diag.sum();
-    let edf_per_term = shared_coef_groups(&prep.s_list, &prep.rank_s_list)
-        .iter()
-        .map(|g| g.coefs.iter().map(|&i| f_diag[i]).sum())
+    let edf_per_term = penalised_terms(&prep.s_cols)
+        .into_iter()
+        .map(|(_, cols)| cols.map(|i| f_diag[i]).sum())
         .collect();
 
     // scale = σ (the ELF likelihood scale). Quantile users want it for

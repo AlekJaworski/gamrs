@@ -586,26 +586,21 @@ pub(crate) fn compute_edf<S: crate::inner::LinearSolver>(
     }
 }
 
-/// Per-term EDF for a multi-smooth fit. Uses the identity
-/// mgcv's per-smooth edf: one entry per term, `dim(term) − Σ_j λ_j·tr(H⁻¹S_j)`
-/// over the term's penalties. A tensor's margins (and a `select` null-space
-/// penalty) share the term's coefficients, so they are summed into one entry.
+/// mgcv's per-smooth edf: one entry per penalised term,
+/// `dim(term) − Σ_j λ_j·tr(H⁻¹S_j)` over the term's penalties (a tensor has
+/// one per margin, and `select` adds one).
 pub(crate) fn compute_edf_per_term<S: crate::inner::LinearSolver>(
     s_list: &[ndarray::Array2<f64>],
+    s_cols: &[(usize, usize)],
     rho: &Array1<f64>,
-    p_design: usize,
     fit: &crate::inner::GaussianInnerFit<S>,
 ) -> Array1<f64> {
     debug_assert_eq!(s_list.len(), rho.len());
-    debug_assert!(s_list.iter().all(|s| s.nrows() == p_design));
-    let groups = crate::design::shared_coef_groups(s_list, &vec![0; s_list.len()]);
-    groups
-        .iter()
-        .map(|g| {
-            let penalised: f64 = g
-                .penalties
-                .iter()
-                .map(|&j| {
+    crate::design::penalised_terms(s_cols)
+        .into_iter()
+        .map(|(penalties, cols)| {
+            let penalised: f64 = penalties
+                .map(|j| {
                     let tr = match fit.fisher.as_ref() {
                         Some((f, _)) => S::trace_a_inv(f, s_list[j].view()),
                         None => fit.trace_a_inv(s_list[j].view()),
@@ -613,7 +608,7 @@ pub(crate) fn compute_edf_per_term<S: crate::inner::LinearSolver>(
                     rho[j].exp() * tr
                 })
                 .sum();
-            g.coefs.len() as f64 - penalised
+            cols.len() as f64 - penalised
         })
         .collect()
 }

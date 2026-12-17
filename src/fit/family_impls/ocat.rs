@@ -211,12 +211,8 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, OcatVariance, S> for Oca
         let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
         let vcov = compute_vcov(&final_fit, 1.0);
         let lambda_vec: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
-        let edf_per_term = super::super::compute_edf_per_term(
-            &prep.s_list,
-            &rho_hat,
-            prep.x_design.ncols(),
-            &final_fit,
-        );
+        let edf_per_term =
+            super::super::compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
 
         Ok(FittedGam {
             beta: final_fit.beta,

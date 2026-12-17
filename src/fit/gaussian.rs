@@ -69,8 +69,7 @@ pub(crate) fn fit_gaussian_from_prep_with<S: LinearSolver, O: OuterSolver>(
     let lambda_hat: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
     let final_fit = score.inner.fit(&rho_hat)?;
     let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
-    let edf_per_term =
-        compute_edf_per_term(&prep.s_list, &rho_hat, prep.x_design.ncols(), &final_fit);
+    let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
 
     // mgcv Gaussian closed form: σ̂² = Dp/(n - Mp) with
     // Dp = D + Σ_j λ_j β'S_jβ.

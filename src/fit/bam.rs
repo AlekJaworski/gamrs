@@ -110,7 +110,7 @@ fn fit_gaussian_bam<S: LinearSolver>(
         rho: rho_hat,
         scale: outer.theta[m].exp(),
         edf_total: fit.edf_total,
-        edf_per_term: fit.edf_per_term,
+        edf_per_term: term_edf(&prep, fit.f_diag.view()),
         n,
         n_iters: outer.iterations,
         converged: outer.converged,
@@ -468,7 +468,7 @@ fn fit_pirls_bam<F: BamFamily>(
     let xtwx = x.split().xtwx(wz.view());
     let f = fit.h_inv.dot(&xtwx);
     let edf_total = f.diag().sum();
-    let edf_per_term = term_edf(&prep, &f);
+    let edf_per_term = term_edf(&prep, f.diag());
     let scale = fit.log_phi.exp();
     let vcov_scale = match known_scale {
         Some(phi) => phi,
@@ -503,16 +503,10 @@ fn fit_pirls_bam<F: BamFamily>(
 }
 
 /// Per-term edf: the trace of `H⁻¹X'WX` over each penalised term's columns.
-fn term_edf(prep: &PreparedDesign, f: &Array2<f64>) -> Array1<f64> {
-    let p = f.nrows();
-    prep.s_list
+fn term_edf(prep: &PreparedDesign, f_diag: ArrayView1<f64>) -> Array1<f64> {
+    prep.s_cols
         .iter()
-        .map(|s_j| {
-            (0..p)
-                .filter(|&r| s_j.row(r).iter().any(|&v| v != 0.0))
-                .map(|r| f[[r, r]])
-                .sum()
-        })
+        .map(|&(a, b)| (a..b).map(|i| f_diag[i]).sum())
         .collect()
 }
 

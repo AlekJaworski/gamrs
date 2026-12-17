@@ -118,8 +118,8 @@ class Gam(GamTerms, GamAutoK, GamPrediction, GamAttributes, GamPersistence):
     penalty, on the directions its own penalty leaves unpenalised, so REML can
     shrink the whole term to zero. ``lambda_`` gains that penalty's λ after
     each term's own. REML only; ``method="bam"`` raises and ``"fREML"`` warns
-    and fits by REML. Random effects and gamrs's thin-plate terms already have
-    full-rank penalties and get no extra one.
+    and fits by REML. Random effects already have a full-rank penalty and get
+    no extra one.
 
     Compatible with the v0.x ``mgcv_rust.Gam`` API surface; a textual
     substitution of ``from mgcv_rust import Gam`` → ``from gamrs import Gam``

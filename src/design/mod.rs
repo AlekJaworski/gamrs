@@ -41,6 +41,7 @@ mod re;
 mod sc;
 mod tensor;
 mod tps;
+mod tps_saved;
 
 pub use additive::{Additive, AdditivePredictor, MarginKind, TermSpec};
 pub use by::ByPredictor;
@@ -49,7 +50,8 @@ pub use parametric::ParametricPredictor;
 pub use re::{Re, RePredictor};
 pub use sc::{ConstraintBlock, ScPredictor, Shape, ShapeConstraints};
 pub use tensor::{TensorMultiPredictor, TensorPredictor};
-pub use tps::TpsPredictor;
+pub use tps::ThinPlatePredictor;
+pub use tps_saved::TpsPredictor;
 
 /// How a centred smooth absorbs its sum-to-zero constraint. Both span the
 /// same functions; they differ in the coefficients, hence in mgcv's REML
@@ -98,8 +100,8 @@ pub enum Predictor {
     /// anisotropic product of CR margins (uncentred for `te`, per-margin
     /// sum-to-zero for `ti`), intercept column prepended. D penalties.
     TensorMulti(TensorMultiPredictor),
-    /// 2-D (or higher) isotropic thin-plate regression spline.
-    /// Single penalty per term.
+    /// The thin-plate term of 0.24.1 and earlier, which was not mgcv's. No
+    /// fit builds one; it stays so that models saved with it still load.
     Tps(TpsPredictor),
     /// Parametric (unsmoothed linear) term — single raw column, no
     /// penalty. Only used as a sub-Predictor of `Additive`.
@@ -112,6 +114,9 @@ pub enum Predictor {
     /// sub-Predictor of `Additive`. Appended last for the same reason as
     /// `By`.
     Sc(ScPredictor),
+    /// Thin-plate regression spline in any number of dimensions. Appended
+    /// last for the same reason as `By`.
+    ThinPlate(ThinPlatePredictor),
 }
 
 impl Predictor {
@@ -131,6 +136,7 @@ impl Predictor {
             Self::Parametric(p) => p.design(x_new),
             Self::By(p) => p.design(x_new),
             Self::Sc(p) => p.design(x_new),
+            Self::ThinPlate(p) => p.design(x_new),
         }
     }
 
@@ -149,6 +155,7 @@ impl Predictor {
             Self::Parametric(p) => p.design_deriv(x_new, axis),
             Self::By(p) => p.design_deriv(x_new, axis),
             Self::Sc(p) => p.design_deriv(x_new, axis),
+            Self::ThinPlate(p) => p.design_deriv(x_new, axis),
         }
     }
 }
@@ -177,6 +184,10 @@ pub struct PreparedDesign {
     /// elsewhere (so addition assembles a block-diagonal `S_total`).
     /// Intercept row/column is zero in every block.
     pub s_list: Vec<Array2<f64>>,
+    /// Column range `(start, end)` of the term that `s_list[j]` belongs to. It
+    /// cannot be read off the penalty: a thin-plate term's is zero on its
+    /// polynomials.
+    pub s_cols: Vec<(usize, usize)>,
     /// Per-term rank of `s_list[j]` (count of strictly positive
     /// eigenvalues, above a relative tolerance).
     pub rank_s_list: Vec<usize>,
@@ -445,12 +456,24 @@ pub(crate) fn penalty_space(
     Ok((t, s_tilde))
 }
 
+/// One entry per penalised term: its penalties' indices and its columns, from
+/// [`PreparedDesign::s_cols`].
+pub(crate) fn penalised_terms(s_cols: &[(usize, usize)]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut first = 0;
+    s_cols
+        .chunk_by(|a, b| a == b)
+        .map(|penalties| {
+            let start = first;
+            first += penalties.len();
+            let (a, b) = penalties[0];
+            (start..first, a..b)
+        })
+        .collect()
+}
+
 /// [`penalty_groups`] without the rank of merged groups (they keep the rank
 /// of their first penalty): the grouping alone, with no eigendecomposition.
-pub(crate) fn shared_coef_groups(
-    s_list: &[Array2<f64>],
-    rank_s_list: &[usize],
-) -> Vec<PenaltyGroup> {
+fn shared_coef_groups(s_list: &[Array2<f64>], rank_s_list: &[usize]) -> Vec<PenaltyGroup> {
     let support = |s: &Array2<f64>| -> Vec<usize> {
         (0..s.nrows())
             .filter(|&r| s.row(r).iter().any(|&v| v != 0.0))
@@ -504,32 +527,21 @@ pub fn add_null_space_penalties(prep: &mut PreparedDesign) -> Result<()> {
         ));
     }
     let p = prep.x_design.ncols();
-    let ranges = match &prep.predictor {
-        Predictor::Additive(ap) => ap.term_col_ranges.clone(),
-        _ => vec![(1, p)],
-    };
-    let in_range = |s: &Array2<f64>, (a, b): (usize, usize)| {
-        let r = PenaltyBlock::of(s.view()).range;
-        !r.is_empty() && r.start >= a && r.end <= b
-    };
     let tol = f64::EPSILON.powf(0.66);
     let old = std::mem::take(&mut prep.s_list);
     let old_rank = std::mem::take(&mut prep.rank_s_list);
     let old_log_det = std::mem::take(&mut prep.log_pseudo_det_s_list);
-    let mut done = vec![false; old.len()];
-    for &(a, b) in &ranges {
-        let term: Vec<usize> = (0..old.len())
-            .filter(|&j| in_range(&old[j], (a, b)))
-            .collect();
-        for &j in &term {
+    let old_cols = std::mem::take(&mut prep.s_cols);
+    for (term, cols) in penalised_terms(&old_cols) {
+        for j in term.clone() {
             prep.s_list.push(old[j].clone());
+            prep.s_cols.push((cols.start, cols.end));
             prep.rank_s_list.push(old_rank[j]);
             prep.log_pseudo_det_s_list.push(old_log_det[j]);
-            done[j] = true;
         }
-        let Some(&first) = term.first() else { continue };
-        let block = |j: usize| old[j].slice(s![a..b, a..b]).to_owned();
-        let st = term.iter().fold(block(first), |acc, &j| acc + block(j));
+        let block = |j: usize| old[j].slice(s![cols.clone(), cols.clone()]).to_owned();
+        let first = term.start;
+        let st = term.fold(block(first), |acc, j| acc + block(j));
         let (vals, vecs) = st.eigh(ndarray_linalg::UPLO::Lower).map_err(|e| {
             GamrsError::Linalg(format!("select: penalty eigendecomposition failed: {e}"))
         })?;
@@ -540,16 +552,13 @@ pub fn add_null_space_penalties(prep: &mut PreparedDesign) -> Result<()> {
         }
         let u = vecs.select(Axis(1), &free);
         let mut sf = Array2::<f64>::zeros((p, p));
-        sf.slice_mut(s![a..b, a..b]).assign(&u.dot(&u.t()));
+        sf.slice_mut(s![cols.clone(), cols.clone()])
+            .assign(&u.dot(&u.t()));
         let (rank, log_det) = rank_and_log_pseudo_det(sf.view())?;
         prep.s_list.push(sf);
+        prep.s_cols.push((cols.start, cols.end));
         prep.rank_s_list.push(rank);
         prep.log_pseudo_det_s_list.push(log_det);
-    }
-    if done.iter().any(|d| !d) {
-        return Err(GamrsError::InvalidParameter(
-            "select=True: a penalty spans more than one term".into(),
-        ));
     }
     prep.mp = penalty_null_space_dim(p, &prep.s_list, &prep.rank_s_list);
     Ok(())

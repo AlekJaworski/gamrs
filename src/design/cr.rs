@@ -245,6 +245,7 @@ impl DesignStrategy for Cr {
         Ok(PreparedDesign {
             x_design: x_design.into(),
             s_list: vec![s_block],
+            s_cols: vec![(1, p)],
             rank_s_list: vec![rank_s],
             log_pseudo_det_s_list: vec![log_pseudo_det_s],
             mp,
@@ -368,6 +369,7 @@ impl DesignStrategy for CrStable {
         Ok(PreparedDesign {
             x_design: x_design.into(),
             s_list: vec![s_block],
+            s_cols: vec![(1, p)],
             rank_s_list: vec![rank_s],
             log_pseudo_det_s_list: vec![log_pseudo_det_s],
             mp,

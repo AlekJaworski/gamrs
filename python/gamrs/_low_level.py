@@ -16,7 +16,6 @@ leak to user code).
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Tuple, Union
 
@@ -322,20 +321,21 @@ class TiTerm:
 
 @dataclass(frozen=True)
 class TpsTerm:
-    """Isotropic thin-plate regression spline `s(x_cols, bs='tp')` —
-    one smoothing parameter per term, arbitrary number of input
-    margins. Read from ``cols`` columns of ``x``.
+    """Thin-plate regression spline, mgcv's ``s(x, z, bs="tp")``: an isotropic
+    smooth of one or more columns that share a scale, with one smoothing
+    parameter.
 
-    ``cols`` is a tuple of column references (length ≥ 2; ints or strings,
-    mixed allowed). ``k`` is the truncated-eigenbasis dimension (defaults
-    to ``10 * len(cols)``).
-
-    The basis is not mgcv's: its knots follow the order of the rows and its
-    penalty also shrinks straight-line trends, so a flat plane gets about 25
-    effective degrees of freedom where mgcv gives 3. Fitting one warns.
+    ``cols`` is one column reference or a tuple of them (ints or strings).
+    ``k`` defaults to mgcv's: 10, 30 and 110 for 1, 2 and 3 columns. The data
+    must hold at least ``k`` distinct locations. Above 2000 of them the basis
+    is built on the same random 2000 that mgcv draws.
     """
-    cols: Tuple[Col, ...]
+    cols: Union[Col, Tuple[Col, ...]]
     k: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        one_column = isinstance(self.cols, (str, int, np.integer))
+        object.__setattr__(self, "cols", (self.cols,) if one_column else tuple(self.cols))
 
 
 _SHAPES = ("increasing", "decreasing")
@@ -444,10 +444,10 @@ def by_or_none(by: Optional[Col]) -> Optional[int]:
     return None if by is None else int(by)
 
 
-TPS_NOT_MGCV = (
-    "TpsTerm does not reproduce mgcv's bs='tp': the fit depends on the order of "
-    "the rows and over-fits flat surfaces. TeTerm matches mgcv's te()."
-)
+def tps_k(term: TpsTerm) -> int:
+    if term.k is not None:
+        return int(term.k)
+    return _gamrs_native.thin_plate_default_k(len(term.cols))
 
 
 def _term_to_tuple(term: Term) -> tuple:
@@ -489,10 +489,7 @@ def _term_to_tuple(term: Term) -> tuple:
         )
         return (cols_tup, "ti", k_tup)
     if isinstance(term, TpsTerm):
-        warnings.warn(TPS_NOT_MGCV, UserWarning, stacklevel=2)
-        cols_tup = tuple(int(c) for c in term.cols)
-        k_val = int(term.k) if term.k is not None else 10 * len(cols_tup)
-        return (cols_tup, "tp", k_val)
+        return (tuple(int(c) for c in term.cols), "tp", tps_k(term))
     if isinstance(term, ScTerm):
         return (int(term.col), "sc", int(term.k), term.shape)
     if isinstance(term, TeScTerm):

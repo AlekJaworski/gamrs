@@ -105,8 +105,9 @@ pub enum TermSpec {
         k: Vec<usize>,
         bs: Vec<MarginKind>,
     },
-    /// 2-D (or higher) isotropic thin-plate regression spline. Single
-    /// smoothing parameter.
+    /// Thin-plate regression spline, mgcv's `s(x_{c_0}, …, bs = "tp")`: an
+    /// isotropic smooth of one or more columns with one smoothing parameter.
+    /// mgcv's default `k` is [`crate::basis::thin_plate::default_k`].
     Tps { cols: Vec<usize>, k: usize },
     /// Shape-constrained (monotone) smooth `s(x_col, bs = "sc", k = k)`,
     /// mgcv `scasm`'s `xt = "m+"` / `"m-"`: a centred B-spline whose fit
@@ -273,12 +274,13 @@ fn invoke_sub_design(
     cols: &[usize],
 ) -> Result<Array2<f64>> {
     match pred {
-        // Multi-column sub-predictors slice their own margin columns from
-        // the full design matrix using the column indices stored at
-        // fit-time. `Tps::cols` may have arbitrary length (≥ 2).
-        Predictor::Tensor(_) | Predictor::TensorMulti(_) | Predictor::Tps(_) | Predictor::By(_) => {
-            pred.design(x_new)
-        }
+        // These slice their own columns from the full design matrix, by the
+        // indices stored at fit time.
+        Predictor::Tensor(_)
+        | Predictor::TensorMulti(_)
+        | Predictor::Tps(_)
+        | Predictor::ThinPlate(_)
+        | Predictor::By(_) => pred.design(x_new),
         _ => {
             // Univariate: pass the single configured column as a (n, 1) view.
             debug_assert_eq!(cols.len(), 1);
@@ -295,9 +297,11 @@ fn invoke_sub_design_deriv(
     axis: usize,
 ) -> Result<Array2<f64>> {
     match pred {
-        Predictor::Tensor(_) | Predictor::TensorMulti(_) | Predictor::Tps(_) | Predictor::By(_) => {
-            pred.design_deriv(x_new, axis)
-        }
+        Predictor::Tensor(_)
+        | Predictor::TensorMulti(_)
+        | Predictor::Tps(_)
+        | Predictor::ThinPlate(_)
+        | Predictor::By(_) => pred.design_deriv(x_new, axis),
         _ => {
             // Univariate sub-predictors take (n, 1) and an axis of 0.
             debug_assert_eq!(cols.len(), 1);
@@ -441,17 +445,13 @@ impl Additive {
                     per_term_predictor.push(Predictor::TensorMulti(fit.predictor));
                     cols_used.push(cols);
                 }
-                TermSpec::Tps { .. } => {
-                    let (tcols, tk) = match t {
-                        TermSpec::Tps { cols, k } => (cols.clone(), *k),
-                        _ => unreachable!(),
-                    };
-                    let fit = super::tps::TpsTermFit::build(x, &tcols, tk)?;
+                TermSpec::Tps { ref cols, k } => {
+                    let fit = super::tps::ThinPlateTermFit::build(x, cols, k, centring)?;
                     per_term_dim.push(fit.design.ncols());
                     per_term_centred.push(fit.design);
                     per_term_s_smooth.push(vec![fit.s_smooth]);
-                    per_term_predictor.push(Predictor::Tps(fit.predictor));
-                    cols_used.push(tcols);
+                    per_term_predictor.push(Predictor::ThinPlate(fit.predictor));
+                    cols_used.push(cols.clone());
                 }
                 TermSpec::Sc { col, k, shape } => {
                     let fit = ScPredictor::fit_centred(x, col, k, shape)?;
@@ -508,6 +508,7 @@ impl Additive {
         // coefficient frame at the term's column range. A univariate term
         // contributes 1 entry; a tensor term contributes 2.
         let mut s_list: Vec<Array2<f64>> = Vec::new();
+        let mut s_cols = Vec::new();
         let mut rank_s_list: Vec<usize> = Vec::new();
         let mut log_pseudo_det_s_list: Vec<f64> = Vec::new();
         for (j, s_list_term) in per_term_s_smooth.iter().enumerate() {
@@ -524,6 +525,7 @@ impl Additive {
                 }
                 let (rank_j, log_det_j) = rank_and_log_pseudo_det(s_block.view())?;
                 s_list.push(s_block);
+                s_cols.push((start, end));
                 rank_s_list.push(rank_j);
                 log_pseudo_det_s_list.push(log_det_j);
             }
@@ -535,6 +537,7 @@ impl Additive {
         Ok(PreparedDesign {
             x_design: x_design.into(),
             s_list,
+            s_cols,
             rank_s_list,
             log_pseudo_det_s_list,
             mp,

@@ -48,6 +48,12 @@ fn parse_shape(s: &str) -> PyResult<crate::design::Shape> {
     }
 }
 
+/// mgcv's default `k` for a thin-plate term of `n_cols` columns.
+#[pyfunction]
+pub(super) fn thin_plate_default_k(n_cols: usize) -> usize {
+    crate::basis::thin_plate::default_k(n_cols)
+}
+
 pub(super) fn build_term_specs(terms: &Bound<'_, pyo3::types::PyList>) -> PyResult<Vec<TermSpec>> {
     let mut out: Vec<TermSpec> = Vec::with_capacity(terms.len());
     for (j, item) in terms.iter().enumerate() {
@@ -69,29 +75,18 @@ pub(super) fn build_term_specs(terms: &Bound<'_, pyo3::types::PyList>) -> PyResu
         let first = tup.get_item(0)?;
         let basis: String = tup.get_item(1)?.extract()?;
         let term = if basis == "tp" {
-            // Tps tuple: (cols_tuple, "tp", k). `cols_tuple` may be of
-            // arbitrary length ≥ 2 (the smooth is isotropic over its
-            // input dims). `k` is a single int.
+            // (cols_tuple, "tp", k)
             let cols_tup: &Bound<'_, pyo3::types::PyTuple> =
                 first.cast::<pyo3::types::PyTuple>().map_err(|_| {
                     PyValueError::new_err(format!(
                         "fit_additive: tps term {j} first element must be a tuple of column indices"
                     ))
                 })?;
-            if cols_tup.len() < 2 {
-                return Err(PyValueError::new_err(format!(
-                    "fit_additive: tps term {j} cols tuple must have at least 2 elements"
-                )));
-            }
             let mut cols: Vec<usize> = Vec::with_capacity(cols_tup.len());
             for ci in 0..cols_tup.len() {
                 cols.push(cols_tup.get_item(ci)?.extract()?);
             }
-            let k: usize = if tup.len() >= 3 {
-                tup.get_item(2)?.extract()?
-            } else {
-                10 * cols.len()
-            };
+            let k: usize = tup.get_item(2)?.extract()?;
             TermSpec::Tps { cols, k }
         } else if basis == "te_multi" || basis == "ti" {
             // N-margin te(...) / ti(...): (cols_tuple, "te_multi"|"ti", k_tuple)

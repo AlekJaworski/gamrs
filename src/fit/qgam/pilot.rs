@@ -9,7 +9,7 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use ndarray_linalg::InverseC;
 
-use crate::design::{shared_coef_groups, DesignStrategy, PreparedDesign};
+use crate::design::{penalised_terms, DesignStrategy, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::fit::gaussian::fit_gaussian_from_prep_with;
 use crate::fit::{LambdaInit, MgcvInit};
@@ -106,12 +106,11 @@ fn gcv_pilot<'a>(
     let rho0 = MgcvInit { weights }.init(y, &prep.x_design, &prep.s_list);
     let outer = Magic::default().minimize(&score, rho0)?;
     let at = score.solve(&outer.theta)?;
-    let groups = shared_coef_groups(&prep.s_list, &vec![0; prep.s_list.len()]);
-    let edf_per_term = groups
-        .iter()
-        .map(|g| {
-            let pen: f64 = g.penalties.iter().map(|&j| at.trace_b_sj(j)).sum();
-            g.coefs.len() as f64 - pen
+    let edf_per_term = penalised_terms(&prep.s_cols)
+        .into_iter()
+        .map(|(penalties, cols)| {
+            let pen: f64 = penalties.map(|j| at.trace_b_sj(j)).sum();
+            cols.len() as f64 - pen
         })
         .collect();
     Ok(Pilot {

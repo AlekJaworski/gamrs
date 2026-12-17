@@ -7,6 +7,24 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Changed
+
+- **`TpsTerm` is now mgcv's thin-plate regression spline.** It was a different
+  basis: its knots were evenly spaced rows, so shuffling the rows moved
+  predictions, and its penalty also shrank straight-line trends, so a flat
+  plane cost about 25 effective degrees of freedom where mgcv's costs 3.
+  Fits with a `TpsTerm` change. Fourteen mgcv 1.9-4 fits (1 to 3 columns,
+  repeated locations, more than 2000 locations, Gaussian, Poisson and
+  scaled-t, `select`, `gam` and `bam`) agree to 1e-8 of the fitted values'
+  standard deviation, or 1e-5 where REML is nearly flat in λ and both
+  programs stop short of its minimum.
+  - The default `k` is mgcv's: 10, 30 and 110 for 1, 2 and 3 columns, where it
+    was `10 * len(cols)`.
+  - One column is allowed: `TpsTerm("x")` is mgcv's default `s(x)`.
+  - `select=True` adds a thin-plate term's null-space penalty.
+  - `k` above the number of distinct locations is an error, as in mgcv.
+  - Models saved with the old basis load and predict as before.
+
 ### Fixed
 
 - **Steps in the Tweedie series' p-derivative.** `digamma` and `trigamma`
