@@ -116,217 +116,21 @@ impl OuterSolver for NewtonWithHalving {
             let dim_tol = score_scale * opts.dim_tol;
             let (pdef, scaled_step) = propose(&theta, &g, &h, dim_tol);
 
-            // The trial machinery is mgcv's `newton` (`gam.fit3.r:1426-1600`),
-            // whose header lists four enhancements for coping with an indefinite
-            // Hessian. gamrs had (i), the PSD perturbation, and (ii)/(iii). It did
-            // NOT have the quadratic-model error gate that decides when the Newton
-            // step is to be trusted at all, and it did not have (iv), the
-            // steepest-descent trial — see the note where (iv) is declined below.
-            // Both only matter when the Hessian goes indefinite, which is why 24
-            // positive-definite parity fixtures never noticed; for scat / ocat /
-            // tweedie an indefinite Hessian is the NORMAL state once a shape
-            // parameter saturates.
-            //
-            // `max_half` is 30 unconditionally (`gam.fit3.r:1230`, default set at
-            // `mgcv.r:2212`); the adaptive cap this used to carry — ported from
-            // mgcv_rust `smooth.rs:2741-2772`, `stalled → 1 halving` — collapsed
-            // the line search to a single probe exactly on the flat ridges where
-            // more halving is needed, and silently made `step_min` unreachable.
-            let max_half = 30;
-            let (accepted, accepted_trial, accepted_v) = {
-                let probe = |t: &Array1<f64>| -> Option<f64> {
-                    if let Some(s) = score.stats() {
-                        s.bump_line_search_trial();
-                    }
-                    match score.value(t) {
-                        Ok(x) if x.is_finite() => Some(x),
-                        _ => None,
-                    }
-                };
-                let accept_margin = 1e-14 * v.abs();
-                let improves = |vt: f64| vt < v - accept_margin;
-                let qerr_of = |s: &Array1<f64>, vt: f64| -> f64 {
-                    step::quadratic_model_error(&g, &h, s, vt - v, score_scale, step::MGCV_CONV_TOL)
-                };
-                let mut best: Option<(Array1<f64>, f64)> = None;
-
-                // (0) The concave-axis bound jump, probed first and exempt from
-                // the quadratic-model gate — see `step::concave_bound_jump`.
-                if let Some(jump) = step::concave_bound_jump(
-                    &theta,
-                    &g,
-                    &h,
-                    &scaled_step,
-                    axis_bounds.as_ref(),
-                    jump_axes.as_ref(),
-                    dim_tol,
-                ) {
-                    let trial = step::clamp_to_box(&theta + &jump, axis_bounds.as_ref());
-                    if let Some(vt) = probe(&trial) {
-                        if improves(vt) {
-                            best = Some((trial, vt));
-                        }
-                    }
-                }
-
-                // An accepted jump is taken as it stands rather than compared
-                // against the plain Newton step: the two differ ONLY on the
-                // concave axes, where the jump is at the constrained optimum and
-                // Newton is a short step toward it, so the comparison would cost a
-                // probe per crawling iteration to confirm what the geometry
-                // already says. Measured: probing both cost ~11% wall time across
-                // the sweep for the same iteration counts.
-                if best.is_none() {
-                    // (1) The full (modified) Newton step. mgcv tests the halving
-                    // loop's condition BEFORE entering it (`gam.fit3.r:1490`), so a
-                    // full step that improved the score and matched the quadratic
-                    // model is never halved away.
-                    let mut trial_step = scaled_step.clone();
-                    let mut trial = step::clamp_to_box(&theta + &trial_step, axis_bounds.as_ref());
-                    let first_ok = match probe(&trial) {
-                        Some(vt)
-                            if improves(vt) && qerr_of(&trial_step, vt) < step::QERROR_THRESH =>
-                        {
-                            best = Some((trial.clone(), vt));
-                            true
-                        }
-                        _ => false,
-                    };
-
-                    let mut sd_used = false;
-                    if !first_ok {
-                        // (2) mgcv's halving loop (`gam.fit3.r:1490-1552`),
-                        // including its mid-loop switch to steepest descent at the
-                        // fourth failed halving of an early iteration — "Newton
-                        // really not working - switch to SD, but keeping step
-                        // length".
-                        let mut ii = 0usize;
-                        let mut alpha = 1.0_f64;
-                        while ii < max_half {
-                            if ii == 3 && iter < 10 && !sd_used {
-                                // Built here, not per iteration: this branch is the
-                                // only reader, and it needs three consecutive
-                                // halvings to have already failed.
-                                let s_dir = step::steepest_descent_dir(&g);
-                                let len = step::l2_norm(&trial_step).min(step::MAX_S_STEP);
-                                let sn = step::l2_norm(&s_dir);
-                                if sn > 0.0 {
-                                    trial_step = &s_dir * (len / sn);
-                                    sd_used = true;
-                                } else {
-                                    trial_step = &trial_step * 0.5;
-                                    alpha *= 0.5;
-                                }
-                            } else {
-                                trial_step = &trial_step * 0.5;
-                                alpha *= 0.5;
-                            }
-                            trial = step::clamp_to_box(&theta + &trial_step, axis_bounds.as_ref());
-                            if let Some(vt) = probe(&trial) {
-                                // mgcv `gam.fit3.r:1515` stops enforcing the gate
-                                // once halving has failed more than 4 times —
-                                // "don't allow step to fail altogether just
-                                // because of qerror".
-                                let qerr = if ii > 4 {
-                                    0.0
-                                } else {
-                                    qerr_of(&trial_step, vt)
-                                };
-                                if improves(vt) && qerr < step::QERROR_THRESH {
-                                    best = Some((trial, vt));
-                                    break;
-                                }
-                            }
-                            ii += 1;
-                            if alpha < opts.step_min {
-                                break;
-                            }
-                            let sd_pending = !sd_used && iter < 10 && ii <= 3;
-                            if !sd_pending
-                                && step::model_cannot_improve(
-                                    &g,
-                                    &h,
-                                    &(&trial - &theta),
-                                    accept_margin,
-                                )
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    // (3) With `mgcv_indefinite`, an indefinite Hessian also gets
-                    // mgcv's steepest-descent search (`newton`, the
-                    // `!pdef && sd.unused` block): from `Sstep = −g/max|g|`,
-                    // halving, keep the lowest point that also matches the
-                    // quadratic model (the first trial is kept regardless), stop
-                    // once a trial is worse than that point and it improves on
-                    // `v`, at most 40 trials. The result replaces the halved
-                    // Newton step if it is lower. Unlike mgcv, never uphill.
-                    if opts.mgcv_indefinite && !pdef && !sd_used {
-                        let gmax = inf_norm(&g);
-                        if gmax > 0.0 {
-                            let sstep = g.mapv(|x| -x / gmax);
-                            let mut trial_step = &sstep * 2.0;
-                            let mut sd_best: Option<(Array1<f64>, f64)> = None;
-                            for _ in 0..40 {
-                                trial_step = &trial_step * 0.5;
-                                let trial =
-                                    step::clamp_to_box(&theta + &trial_step, axis_bounds.as_ref());
-                                let Some(vt) = probe(&trial) else { continue };
-                                let keep = match &sd_best {
-                                    None => true,
-                                    Some((_, vb)) => {
-                                        vt <= *vb && qerr_of(&trial_step, vt) < step::QERROR_THRESH
-                                    }
-                                };
-                                if keep {
-                                    sd_best = Some((trial, vt));
-                                }
-                                let vb = sd_best.as_ref().map_or(f64::INFINITY, |b| b.1);
-                                if vb < v && vt > vb {
-                                    break;
-                                }
-                            }
-                            if let Some((t, vt)) = sd_best {
-                                let newton_v = best.as_ref().map_or(f64::INFINITY, |b| b.1);
-                                if improves(vt) && vt < newton_v {
-                                    best = Some((t, vt));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // NOT ported: mgcv's enhancement (iv), the steepest-descent trial
-                // it runs alongside Newton whenever the Hessian is indefinite
-                // (`gam.fit3.r:1561-1602`). Ported, measured, removed. In gamrs's
-                // setting it cost 5.2x the inner PIRLS calls — 9463 -> 49079 over
-                // the 117-fit `outer_indefinite_axis` sweep — for a 2.7% reduction
-                // in outer iterations and not one failure fixed, because
-                // `Sstep = -grad/max|grad|` is unscaled: its largest component
-                // there is the well-conditioned `log σ²` axis that is ALREADY at
-                // its optimum, while the axis actually crawling (ν, `|H_ii| ~
-                // 1e-3`) carries the smallest gradient. Steepest descent moves the
-                // wrong axis, at up to 40 probes per iteration, on a family whose
-                // Hessian is indefinite in nearly every iteration. mgcv can afford
-                // it because its own gradient bar is 50x looser, so it takes far
-                // fewer indefinite iterations before stopping. The cheap, targeted
-                // replacement is `step::concave_bound_jump` above: one probe, and
-                // it moves the axis that is actually stuck.
-                //
-                // The mid-loop SD switch at (2) IS kept — it costs nothing extra,
-                // reusing a halving probe rather than adding a trial.
-                //
-                // DELIBERATE deviation, also from `gam.fit3.r:1598-1602`: mgcv
-                // accepts the better of its two directions even when neither
-                // improved the score, relying on `ii == maxHalf ⇒ converged` to
-                // stop. gamrs keeps the score monotone and routes "nothing
-                // improved" to the step-failure exit below, which classifies the
-                // standing point instead of moving uphill first.
-                match best {
-                    Some((t, vt)) => (true, Some(t), vt),
-                    None => (false, None, v),
-                }
+            let trial = Trial {
+                score,
+                theta: &theta,
+                g: &g,
+                h: &h,
+                v,
+                score_scale,
+                bounds: axis_bounds.as_ref(),
+                accept_margin: 1e-14 * v.abs(),
+            };
+            let best =
+                trial.find_lower_point(opts, &scaled_step, pdef, jump_axes.as_ref(), dim_tol, iter);
+            let (accepted, accepted_trial, accepted_v) = match best {
+                Some((t, vt)) => (true, Some(t), vt),
+                None => (false, None, v),
             };
             if let Some(trial) = accepted_trial {
                 // One full eval at the accepted point to refresh (g, h).
@@ -378,5 +182,262 @@ impl OuterSolver for NewtonWithHalving {
             iterations: opts.max_iters,
             stop: StopReason::IterationLimit,
         })
+    }
+}
+
+/// One iteration's line search: where it starts and how a trial is scored.
+struct Trial<'a, S> {
+    score: &'a S,
+    theta: &'a Array1<f64>,
+    g: &'a Array1<f64>,
+    h: &'a Array2<f64>,
+    v: f64,
+    score_scale: f64,
+    bounds: Option<&'a Vec<(f64, f64)>>,
+    accept_margin: f64,
+}
+
+impl<S: ScoreDerivatives> Trial<'_, S> {
+    fn probe(&self, t: &Array1<f64>) -> Option<f64> {
+        if let Some(s) = self.score.stats() {
+            s.bump_line_search_trial();
+        }
+        match self.score.value(t) {
+            Ok(x) if x.is_finite() => Some(x),
+            _ => None,
+        }
+    }
+
+    fn improves(&self, vt: f64) -> bool {
+        vt < self.v - self.accept_margin
+    }
+
+    fn qerr(&self, s: &Array1<f64>, vt: f64) -> f64 {
+        step::quadratic_model_error(
+            self.g,
+            self.h,
+            s,
+            vt - self.v,
+            self.score_scale,
+            step::MGCV_CONV_TOL,
+        )
+    }
+
+    fn at(&self, step: &Array1<f64>) -> Array1<f64> {
+        step::clamp_to_box(self.theta + step, self.bounds)
+    }
+
+    /// The trial machinery is mgcv's `newton` (`gam.fit3.r:1426-1600`),
+    /// whose header lists four enhancements for coping with an indefinite
+    /// Hessian. gamrs had (i), the PSD perturbation, and (ii)/(iii). It did
+    /// NOT have the quadratic-model error gate that decides when the Newton
+    /// step is to be trusted at all, and it did not have (iv), the
+    /// steepest-descent trial — see the note where (iv) is declined below.
+    /// Both only matter when the Hessian goes indefinite, which is why 24
+    /// positive-definite parity fixtures never noticed; for scat / ocat /
+    /// tweedie an indefinite Hessian is the NORMAL state once a shape
+    /// parameter saturates.
+    fn find_lower_point(
+        &self,
+        opts: &NewtonOpts,
+        scaled_step: &Array1<f64>,
+        pdef: bool,
+        jump_axes: Option<&Vec<bool>>,
+        dim_tol: f64,
+        iter: usize,
+    ) -> Option<(Array1<f64>, f64)> {
+        // (0) The concave-axis bound jump, probed first and exempt from
+        // the quadratic-model gate — see `step::concave_bound_jump`.
+        if let Some(jump) = step::concave_bound_jump(
+            self.theta,
+            self.g,
+            self.h,
+            scaled_step,
+            self.bounds,
+            jump_axes,
+            dim_tol,
+        ) {
+            let trial = self.at(&jump);
+            if let Some(vt) = self.probe(&trial) {
+                if self.improves(vt) {
+                    // An accepted jump is taken as it stands rather than compared
+                    // against the plain Newton step: the two differ ONLY on the
+                    // concave axes, where the jump is at the constrained optimum and
+                    // Newton is a short step toward it, so the comparison would cost a
+                    // probe per crawling iteration to confirm what the geometry
+                    // already says. Measured: probing both cost ~11% wall time across
+                    // the sweep for the same iteration counts.
+                    return Some((trial, vt));
+                }
+            }
+        }
+
+        let (mut best, sd_used) = self.newton_halving(opts, scaled_step, iter);
+        if opts.mgcv_indefinite && !pdef && !sd_used {
+            if let Some((t, vt)) = self.steepest_descent() {
+                let newton_v = best.as_ref().map_or(f64::INFINITY, |b| b.1);
+                if self.improves(vt) && vt < newton_v {
+                    best = Some((t, vt));
+                }
+            }
+        }
+
+        // NOT ported: mgcv's enhancement (iv), the steepest-descent trial
+        // it runs alongside Newton whenever the Hessian is indefinite
+        // (`gam.fit3.r:1561-1602`). Ported, measured, removed. In gamrs's
+        // setting it cost 5.2x the inner PIRLS calls — 9463 -> 49079 over
+        // the 117-fit `outer_indefinite_axis` sweep — for a 2.7% reduction
+        // in outer iterations and not one failure fixed, because
+        // `Sstep = -grad/max|grad|` is unscaled: its largest component
+        // there is the well-conditioned `log σ²` axis that is ALREADY at
+        // its optimum, while the axis actually crawling (ν, `|H_ii| ~
+        // 1e-3`) carries the smallest gradient. Steepest descent moves the
+        // wrong axis, at up to 40 probes per iteration, on a family whose
+        // Hessian is indefinite in nearly every iteration. mgcv can afford
+        // it because its own gradient bar is 50x looser, so it takes far
+        // fewer indefinite iterations before stopping. The cheap, targeted
+        // replacement is `step::concave_bound_jump` above: one probe, and
+        // it moves the axis that is actually stuck.
+        //
+        // The mid-loop SD switch at (2) IS kept — it costs nothing extra,
+        // reusing a halving probe rather than adding a trial.
+        //
+        // DELIBERATE deviation, also from `gam.fit3.r:1598-1602`: mgcv
+        // accepts the better of its two directions even when neither
+        // improved the score, relying on `ii == maxHalf ⇒ converged` to
+        // stop. gamrs keeps the score monotone and routes "nothing
+        // improved" to the step-failure exit below, which classifies the
+        // standing point instead of moving uphill first.
+        best
+    }
+
+    /// The full Newton step, then mgcv's halving loop. Also says whether the
+    /// loop switched to steepest descent.
+    fn newton_halving(
+        &self,
+        opts: &NewtonOpts,
+        scaled_step: &Array1<f64>,
+        iter: usize,
+    ) -> (Option<(Array1<f64>, f64)>, bool) {
+        // `max_half` is 30 unconditionally (`gam.fit3.r:1230`, default set at
+        // `mgcv.r:2212`); the adaptive cap this used to carry — ported from
+        // mgcv_rust `smooth.rs:2741-2772`, `stalled → 1 halving` — collapsed
+        // the line search to a single probe exactly on the flat ridges where
+        // more halving is needed, and silently made `step_min` unreachable.
+        let max_half = 30;
+        let mut best = None;
+        // (1) The full (modified) Newton step. mgcv tests the halving
+        // loop's condition BEFORE entering it (`gam.fit3.r:1490`), so a
+        // full step that improved the score and matched the quadratic
+        // model is never halved away.
+        let mut trial_step = scaled_step.clone();
+        let mut trial = self.at(&trial_step);
+        let first_ok = match self.probe(&trial) {
+            Some(vt) if self.improves(vt) && self.qerr(&trial_step, vt) < step::QERROR_THRESH => {
+                best = Some((trial.clone(), vt));
+                true
+            }
+            _ => false,
+        };
+
+        let mut sd_used = false;
+        if !first_ok {
+            // (2) mgcv's halving loop (`gam.fit3.r:1490-1552`),
+            // including its mid-loop switch to steepest descent at the
+            // fourth failed halving of an early iteration — "Newton
+            // really not working - switch to SD, but keeping step
+            // length".
+            let mut ii = 0usize;
+            let mut alpha = 1.0_f64;
+            while ii < max_half {
+                if ii == 3 && iter < 10 && !sd_used {
+                    // Built here, not per iteration: this branch is the
+                    // only reader, and it needs three consecutive
+                    // halvings to have already failed.
+                    let s_dir = step::steepest_descent_dir(self.g);
+                    let len = step::l2_norm(&trial_step).min(step::MAX_S_STEP);
+                    let sn = step::l2_norm(&s_dir);
+                    if sn > 0.0 {
+                        trial_step = &s_dir * (len / sn);
+                        sd_used = true;
+                    } else {
+                        trial_step = &trial_step * 0.5;
+                        alpha *= 0.5;
+                    }
+                } else {
+                    trial_step = &trial_step * 0.5;
+                    alpha *= 0.5;
+                }
+                trial = self.at(&trial_step);
+                if let Some(vt) = self.probe(&trial) {
+                    // mgcv `gam.fit3.r:1515` stops enforcing the gate
+                    // once halving has failed more than 4 times —
+                    // "don't allow step to fail altogether just
+                    // because of qerror".
+                    let qerr = if ii > 4 {
+                        0.0
+                    } else {
+                        self.qerr(&trial_step, vt)
+                    };
+                    if self.improves(vt) && qerr < step::QERROR_THRESH {
+                        best = Some((trial, vt));
+                        break;
+                    }
+                }
+                ii += 1;
+                if alpha < opts.step_min {
+                    break;
+                }
+                let sd_pending = !sd_used && iter < 10 && ii <= 3;
+                if !sd_pending
+                    && step::model_cannot_improve(
+                        self.g,
+                        self.h,
+                        &(&trial - self.theta),
+                        self.accept_margin,
+                    )
+                {
+                    break;
+                }
+            }
+        }
+        (best, sd_used)
+    }
+
+    /// (3) With `mgcv_indefinite`, an indefinite Hessian also gets
+    /// mgcv's steepest-descent search (`newton`, the
+    /// `!pdef && sd.unused` block): from `Sstep = −g/max|g|`,
+    /// halving, keep the lowest point that also matches the
+    /// quadratic model (the first trial is kept regardless), stop
+    /// once a trial is worse than that point and it improves on
+    /// `v`, at most 40 trials. The result replaces the halved
+    /// Newton step if it is lower. Unlike mgcv, never uphill.
+    fn steepest_descent(&self) -> Option<(Array1<f64>, f64)> {
+        let gmax = inf_norm(self.g);
+        if gmax > 0.0 {
+            let sstep = self.g.mapv(|x| -x / gmax);
+            let mut trial_step = &sstep * 2.0;
+            let mut sd_best: Option<(Array1<f64>, f64)> = None;
+            for _ in 0..40 {
+                trial_step = &trial_step * 0.5;
+                let trial = self.at(&trial_step);
+                let Some(vt) = self.probe(&trial) else {
+                    continue;
+                };
+                let keep = match &sd_best {
+                    None => true,
+                    Some((_, vb)) => vt <= *vb && self.qerr(&trial_step, vt) < step::QERROR_THRESH,
+                };
+                if keep {
+                    sd_best = Some((trial, vt));
+                }
+                let vb = sd_best.as_ref().map_or(f64::INFINITY, |b| b.1);
+                if vb < self.v && vt > vb {
+                    break;
+                }
+            }
+            return sd_best;
+        }
+        None
     }
 }
