@@ -26,6 +26,7 @@ use super::builder::ShapeInnerBuilder;
 use super::score::{FrozenBetaCtx, ShapeAwareEnvelopeScore};
 
 mod ift;
+mod level2;
 
 impl<L, K, V, B, P, S> ShapeAwareEnvelopeScore<L, K, V, B, P, S>
 where
