@@ -1,40 +1,18 @@
-"""gamrs — Rust GAM core with a Python API that mirrors
-:mod:`mgcv_rust` 1-1 for the basic single-smooth use case.
+"""gamrs — generalised additive models in Rust, reimplementing R's mgcv.
 
-Drop-in goal: replacing ``from mgcv_rust import Gam`` with
-``from gamrs import Gam`` should work for code that fits a single-smooth
-Gaussian / Bernoulli / Poisson / Gamma / NegBin / Tweedie / TDist GAM
-and uses the standard sklearn-style API (``fit``, ``predict``,
-``predict_ci``, ``predict_diff``, ``vcov_``, ``coef_``, ``lambda_``,
-…). Calls that exercise features gamrs doesn't yet wire (multi-smooth
-fits, subset views, ``predict(type='terms')``, ``partial_effect``,
-``plot``, ``serialize``, ``predict_proba`` for ocat, posterior
-sampling, ``evaluate_lpmatrix``) raise ``NotImplementedError`` with a
-pointer back at :mod:`mgcv_rust`.
+- :class:`Gam` is the main entry point, in scikit-learn style: ``fit``,
+  ``predict``, ``predict_ci``, ``coef_``, ``vcov_``, ``edf_``, ``lambda_``.
+  Smooths are given as typed terms (:class:`CrTerm`, :class:`TeTerm`,
+  :class:`ReTerm`, …) or one per column.
+- :func:`fit_additive` and :class:`GAM` call the native fit with little more
+  than type coercion. They return the native ``FittedGam``.
+- :func:`fit_quantile`, :func:`fit_gaulss` and :func:`fit_shash` fit quantile
+  and location–scale models.
+- :class:`GamPredictor` is a fitted model without its training data.
 
-Layers (mirrors v0.x's mgcv_rust shape exactly):
-
-1. **High-level wrapper** (:class:`gamrs.Gam`) — sklearn-style class.
-   See :mod:`gamrs._fitter` for the full constructor / method surface.
-2. **Low-level coercion facade** (:class:`gamrs.GAM`) — minimal
-   shape / dtype coercion over the native :func:`gamrs._gamrs_native.fit`
-   function. See :mod:`gamrs._low_level`.
-
-Plus 1-1 names matching v0.x's exports:
-- :class:`gamrs.GAMFitter` — deprecated alias of :class:`Gam` (emits
-  ``DeprecationWarning``).
-- :class:`gamrs.TermContributions`, :class:`gamrs.GamSummary`,
-  :class:`gamrs.GamPredictor` — shape-matching stubs that error with a
-  clear message when invoked, so consumer code that imports them by
-  name doesn't blow up at import time.
-
-The native PyO3 module is :mod:`gamrs._gamrs_native` with:
-- ``fit(family_name, x, y, weights=None, k=None, design='cr', ...)`` →
-  :class:`gamrs._gamrs_native.FittedGam`.
-- :class:`gamrs._gamrs_native.FittedGam` exposing ``beta``, ``rho``,
-  ``scale``, ``edf_total``, ``n_iters``, ``converged``, ``reml_value``
-  getters and ``predict``, ``predict_response``, ``predict_ci``,
-  ``predict_diff``, ``vcov`` methods.
+:class:`GAMFitter` is a deprecated alias of :class:`Gam`. ``Gam.plot``,
+``predict_diff`` with a non-identity link, and ``predict_proba`` outside the
+binomial and ordered-categorical families raise ``NotImplementedError``.
 """
 
 from ._low_level import (

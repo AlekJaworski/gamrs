@@ -16,6 +16,7 @@ leak to user code).
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Tuple, Union
 
@@ -328,6 +329,10 @@ class TpsTerm:
     ``cols`` is a tuple of column references (length ≥ 2; ints or strings,
     mixed allowed). ``k`` is the truncated-eigenbasis dimension (defaults
     to ``10 * len(cols)``).
+
+    The basis is not mgcv's: its knots follow the order of the rows and its
+    penalty also shrinks straight-line trends, so a flat plane gets about 25
+    effective degrees of freedom where mgcv gives 3. Fitting one warns.
     """
     cols: Tuple[Col, ...]
     k: Optional[int] = None
@@ -439,6 +444,12 @@ def by_or_none(by: Optional[Col]) -> Optional[int]:
     return None if by is None else int(by)
 
 
+TPS_NOT_MGCV = (
+    "TpsTerm does not reproduce mgcv's bs='tp': the fit depends on the order of "
+    "the rows and over-fits flat surfaces. TeTerm matches mgcv's te()."
+)
+
+
 def _term_to_tuple(term: Term) -> tuple:
     """Convert a typed `Term` to the tuple form `_gamrs_native.fit_additive`
     expects at the FFI boundary. Strings live ONLY here, between the
@@ -478,6 +489,7 @@ def _term_to_tuple(term: Term) -> tuple:
         )
         return (cols_tup, "ti", k_tup)
     if isinstance(term, TpsTerm):
+        warnings.warn(TPS_NOT_MGCV, UserWarning, stacklevel=2)
         cols_tup = tuple(int(c) for c in term.cols)
         k_val = int(term.k) if term.k is not None else 10 * len(cols_tup)
         return (cols_tup, "tp", k_val)

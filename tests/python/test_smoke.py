@@ -247,7 +247,8 @@ def test_tpsterm_fit_dispatch(rng):
     n = 200
     x = rng.uniform(0, 1, size=(n, 2))
     y = np.sin(3 * x[:, 0]) + np.cos(3 * x[:, 1]) + rng.normal(0, 0.1, n)
-    fitted = gamrs.fit_additive("gaussian", x, y, [gamrs.TpsTerm(cols=(0, 1), k=15)])
+    with pytest.warns(UserWarning, match="does not reproduce mgcv's bs='tp'"):
+        fitted = gamrs.fit_additive("gaussian", x, y, [gamrs.TpsTerm(cols=(0, 1), k=15)])
     assert fitted.converged
     pred = np.asarray(fitted.predict(x))
     assert pred.shape == (n,)

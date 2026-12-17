@@ -95,8 +95,10 @@ g = Gam(terms=[
 
 ## 4. Thin-plate splines (2-D smooths)
 
-`s(x0, x1, bs="tp")` — use when the two predictors share a scale (lat/lon,
-xy coordinates).
+An isotropic smooth, for two predictors that share a scale (lat/lon, xy
+coordinates). It is not mgcv's `s(x0, x1, bs="tp")` yet and warns when fitted:
+the fit depends on the order of the rows and over-fits flat surfaces. Where
+the result has to match mgcv, use `TeTerm`.
 
 ```python
 from gamrs import TpsTerm
@@ -333,5 +335,6 @@ isn't there — it's rebuilt on demand.
 ## Where next
 
 - **[docs/perf.md](perf.md)** — REML vs fREML (bam) vs efs, large-n tips, reading `fit_stats_`.
+- **[docs/comparing-with-mgcv.md](comparing-with-mgcv.md)** — which mgcv call each gamrs fit should be compared with.
 - **tests/python/** — parity tests against `mgcv` R fixtures, also serve as
   worked examples for every family.
