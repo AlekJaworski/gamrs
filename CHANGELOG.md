@@ -68,6 +68,16 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ### Fixed
 
+- **Weighted `quasipoisson` and `quasibinomial` fits are mgcv's.** Their
+  scale term counted each row with its prior weight, `Σw·log φ`, where mgcv
+  counts rows, `Σ log(φ/wᵢ)`. Unweighted fits were right. Weighted ones
+  stopped on a failed step short of mgcv's λ: on 600 rows with weights in
+  0.5-2, quasibinomial had 11.54 effective degrees of freedom against mgcv's
+  10.62. They now agree to 1e-5 sd of the predictor. With binomial trial
+  counts as weights (2,000 rows, 5-30 trials) REML took 112 iterations to
+  mgcv's answer and now takes 4, and `efs` agrees with mgcv's `efs` to 8e-8
+  instead of 3e-6. The reported REML of every quasi fit still differs from
+  mgcv's by `n·log(2π)/2`.
 - **Tensor smooths (`te`) for scaled t, negative binomial, Tweedie and
   `ocat`, and for every family under `method="efs"`.** A tensor's margins
   penalise the same coefficients; these paths added the margins' ranks where
