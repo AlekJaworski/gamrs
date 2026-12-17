@@ -16,7 +16,10 @@ use crate::family::{
 use crate::fit::{FamilyFit, FittedGam};
 
 use super::fitted::PyFittedGam;
-use super::options::{family_kwargs_passed, reject_no_effect, reject_unused_family_kwargs};
+use super::options::{
+    elf_tau, family_kwargs_passed, negbin_theta, ocat_categories, reject_no_effect,
+    reject_unused_family_kwargs, tweedie_fixed_p,
+};
 use super::terms::build_term_specs;
 use super::{map_err, scat_default_sigma2, SCAT_DEFAULT_NU};
 
@@ -138,72 +141,17 @@ pub(super) fn fit_additive<'py>(
     )?;
 
     if bam {
-        if theta.is_some() || nu.is_some() || sigma2.is_some() {
-            return Err(PyValueError::new_err(
-                "bam does not support fixed shape values: it estimates theta like mgcv's nb() and scat()",
-            ));
-        }
-        if select {
-            return Err(PyValueError::new_err(
-                "bam does not support select=True: it fits one penalty per term",
-            ));
-        }
-        if let Some(p) = tweedie_p.filter(|p| !(1.0 < *p && *p < 2.0)) {
-            return Err(PyValueError::new_err(format!(
-                "tweedie fixed p must be in (1, 2); got tweedie_p={p}"
-            )));
-        }
-        if tweedie_phi.is_some() && matches!(family_name, "tweedie" | "tw") {
-            reject_no_effect(
-                py,
-                &["tweedie_phi"],
-                "under bam the Tweedie scale always starts at 1",
-            )?;
-        }
-        let design = Additive {
-            terms: term_specs.terms,
-        };
-        let fitted = py
-            .detach(|| match family_name {
-                "gaussian" => {
-                    crate::fit::fit_bam(gaussian_identity(), &design, x_view, y_view, w_view)
-                }
-                "poisson" => crate::fit::fit_bam(poisson_log(), &design, x_view, y_view, w_view),
-                "bernoulli" | "binomial" => {
-                    crate::fit::fit_bam(bernoulli_logit(), &design, x_view, y_view, w_view)
-                }
-                "gamma" => crate::fit::fit_bam(gamma_log(), &design, x_view, y_view, w_view),
-                "Gamma" => crate::fit::fit_bam(gamma_inverse(), &design, x_view, y_view, w_view),
-                "negbin" | "nb" => {
-                    crate::fit::fit_bam(negbin_log(1.0), &design, x_view, y_view, w_view)
-                }
-                "tdist" | "scat" => crate::fit::fit_bam(
-                    tdist_identity(SCAT_DEFAULT_NU, 1.0),
-                    &design,
-                    x_view,
-                    y_view,
-                    w_view,
-                ),
-                // tw() estimates p between working fits; Tweedie(p) holds it.
-                "tweedie" | "tw" => match tweedie_p {
-                    None => {
-                        crate::fit::fit_bam(tweedie_log(1.5, 1.0), &design, x_view, y_view, w_view)
-                    }
-                    Some(p) => crate::fit::fit_bam(
-                        tweedie_log_fixed_p(p, 1.0),
-                        &design,
-                        x_view,
-                        y_view,
-                        w_view,
-                    ),
-                },
-                other => Err(GamrsError::InvalidParameter(format!(
-                    "bam does not support family {other:?}; bam is implemented for gaussian, \
-                     poisson, binomial, gamma, Gamma, negbin, scat and tweedie"
-                ))),
-            })
-            .map_err(map_err)?;
-        return Ok(PyFittedGam { inner: fitted });
+        return fit_additive_bam(
+            py,
+            family_name,
+            x_view,
+            y_view,
+            w_view,
+            term_specs,
+            theta.is_some() || nu.is_some() || sigma2.is_some(),
+            tweedie_p,
+            tweedie_phi,
+        );
     }
 
     let fitted: FittedGam = match family_name {
@@ -236,12 +184,7 @@ pub(super) fn fit_additive<'py>(
             term_specs,
         )?,
         "negbin" | "nb" => {
-            let theta_val = theta.unwrap_or(2.0);
-            if theta_val <= 0.0 {
-                return Err(PyValueError::new_err(format!(
-                    "negbin theta must be > 0; got theta={theta_val}"
-                )));
-            }
+            let theta_val = negbin_theta(theta)?;
             fit_additive_dispatch(
                 py,
                 negbin_log(theta_val),
@@ -280,11 +223,7 @@ pub(super) fn fit_additive<'py>(
                     term_specs,
                 )?,
                 Some(p_val) => {
-                    if !(1.0 < p_val && p_val < 2.0) {
-                        return Err(PyValueError::new_err(format!(
-                            "tweedie fixed p must be in (1, 2); got tweedie_p={p_val}"
-                        )));
-                    }
+                    let p_val = tweedie_fixed_p(p_val)?;
                     fit_additive_dispatch(
                         py,
                         tweedie_log_fixed_p(p_val, phi_val),
@@ -297,16 +236,7 @@ pub(super) fn fit_additive<'py>(
             }
         }
         "ocat" => {
-            let n_cats = r.ok_or_else(|| {
-                PyValueError::new_err(
-                    "family='ocat' requires r=K (number of ordered categories, K >= 3)",
-                )
-            })?;
-            if n_cats < 3 {
-                return Err(PyValueError::new_err(format!(
-                    "ocat requires r >= 3, got r={n_cats}"
-                )));
-            }
+            let n_cats = ocat_categories(r)?;
             let thresholds = Array1::<f64>::zeros(n_cats - 2);
             fit_additive_dispatch(
                 py,
@@ -318,12 +248,7 @@ pub(super) fn fit_additive<'py>(
             )?
         }
         "elf" | "quantile" => {
-            let tau_val = tau.unwrap_or(0.5);
-            if !(0.0 < tau_val && tau_val < 1.0) {
-                return Err(PyValueError::new_err(format!(
-                    "elf/quantile tau must be in (0, 1); got tau={tau_val}"
-                )));
-            }
+            let tau_val = elf_tau(tau)?;
             let sigma_val = elf_sigma.unwrap_or(0.0);
             let lambda_val = elf_lambda.unwrap_or(0.0);
             fit_additive_dispatch(
@@ -343,5 +268,81 @@ pub(super) fn fit_additive<'py>(
             )))
         }
     };
+    Ok(PyFittedGam { inner: fitted })
+}
+
+/// `fit_additive` under `bam=True`: mgcv's `bam(method="fREML")`.
+#[allow(clippy::too_many_arguments)]
+fn fit_additive_bam(
+    py: Python<'_>,
+    family_name: &str,
+    x_view: ArrayView2<f64>,
+    y_view: ArrayView1<f64>,
+    w_view: Option<ArrayView1<f64>>,
+    term_specs: AdditiveSpec,
+    fixed_shape: bool,
+    tweedie_p: Option<f64>,
+    tweedie_phi: Option<f64>,
+) -> PyResult<PyFittedGam> {
+    let select = term_specs.select;
+    if fixed_shape {
+        return Err(PyValueError::new_err(
+            "bam does not support fixed shape values: it estimates theta like mgcv's nb() and scat()",
+        ));
+    }
+    if select {
+        return Err(PyValueError::new_err(
+            "bam does not support select=True: it fits one penalty per term",
+        ));
+    }
+    if let Some(p) = tweedie_p {
+        tweedie_fixed_p(p)?;
+    }
+    if tweedie_phi.is_some() && matches!(family_name, "tweedie" | "tw") {
+        reject_no_effect(
+            py,
+            &["tweedie_phi"],
+            "under bam the Tweedie scale always starts at 1",
+        )?;
+    }
+    let design = Additive {
+        terms: term_specs.terms,
+    };
+    let fitted = py
+        .detach(|| match family_name {
+            "gaussian" => crate::fit::fit_bam(gaussian_identity(), &design, x_view, y_view, w_view),
+            "poisson" => crate::fit::fit_bam(poisson_log(), &design, x_view, y_view, w_view),
+            "bernoulli" | "binomial" => {
+                crate::fit::fit_bam(bernoulli_logit(), &design, x_view, y_view, w_view)
+            }
+            "gamma" => crate::fit::fit_bam(gamma_log(), &design, x_view, y_view, w_view),
+            "Gamma" => crate::fit::fit_bam(gamma_inverse(), &design, x_view, y_view, w_view),
+            "negbin" | "nb" => {
+                crate::fit::fit_bam(negbin_log(1.0), &design, x_view, y_view, w_view)
+            }
+            "tdist" | "scat" => crate::fit::fit_bam(
+                tdist_identity(SCAT_DEFAULT_NU, 1.0),
+                &design,
+                x_view,
+                y_view,
+                w_view,
+            ),
+            // tw() estimates p between working fits; Tweedie(p) holds it.
+            "tweedie" | "tw" => match tweedie_p {
+                None => crate::fit::fit_bam(tweedie_log(1.5, 1.0), &design, x_view, y_view, w_view),
+                Some(p) => crate::fit::fit_bam(
+                    tweedie_log_fixed_p(p, 1.0),
+                    &design,
+                    x_view,
+                    y_view,
+                    w_view,
+                ),
+            },
+            other => Err(GamrsError::InvalidParameter(format!(
+                "bam does not support family {other:?}; bam is implemented for gaussian, \
+                 poisson, binomial, gamma, Gamma, negbin, scat and tweedie"
+            ))),
+        })
+        .map_err(map_err)?;
     Ok(PyFittedGam { inner: fitted })
 }
