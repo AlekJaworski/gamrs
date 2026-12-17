@@ -24,6 +24,20 @@ is locked. Versions correspond to the published PyPI wheels.
   - `select=True` adds a thin-plate term's null-space penalty.
   - `k` above the number of distinct locations is an error, as in mgcv.
   - Models saved with the old basis load and predict as before.
+- **Fits refuse inputs they cannot use**, with a `ValueError` that names the
+  problem and the row. Every entry point runs the same check: `Gam`, `GAM`,
+  `fit_additive`, `fit_quantile`, `fit_gaulss`, `fit_shash` and the Rust
+  functions.
+  - NaN or infinity in `y`, or in a column the model reads, used to give a
+    LAPACK error or a fit with `converged_=False`; under Poisson and scaled-t
+    that fit's predictions were finite and looked usable. gamrs does not drop
+    such rows as mgcv does. A NaN in a random effect's column was fitted as a
+    group of its own.
+  - Negative and all-zero weights used to fit and report convergence. Weights
+    of the wrong length panicked in `fit_additive`.
+  - More coefficients than rows is an error, as in mgcv.
+  - `fit_gaulss` raises `RuntimeError` for a numerical failure, as the other
+    fits do, where it raised `ValueError`.
 
 ### Fixed
 

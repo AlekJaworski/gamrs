@@ -83,7 +83,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, OcatVariance, S> for Oca
         let n_cats = family.loss.n_cats;
         let init_thresholds: Array1<f64> = family.loss.thresholds.clone();
 
-        check_lengths(x, y, prior_weights)?;
         if n_cats < 3 {
             return Err(GamrsError::InvalidParameter(format!(
                 "Ocat requires n_cats ≥ 3 (≤ 2 levels collapses to Bernoulli — use bernoulli_logit instead); got n_cats={n_cats}"

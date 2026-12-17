@@ -5,11 +5,14 @@
 //! typed `TermSpec` enum at this FFI boundary and never leaks into the Rust
 //! core — matches the project rule "strings ok at the Python FFI only".
 
+use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::Bound;
 
 use crate::design::{MarginKind, TermSpec};
+
+use super::map_err;
 
 /// mgcv's `s(x, pc=)` value, the optional 4th element of a univariate
 /// term tuple. Absent (or `None`) leaves the smooth centred.
@@ -46,6 +49,36 @@ fn parse_shape(s: &str) -> PyResult<crate::design::Shape> {
             "shape must be 'increasing' or 'decreasing'; got {other:?}"
         ))),
     }
+}
+
+/// The engine's own check of a response and its weights, for callers that use
+/// them before the fit does. Returns whether all of `x` is finite; if not,
+/// [`check_columns`] says whether a column that matters is to blame.
+#[pyfunction]
+#[pyo3(signature = (x, y, weights=None))]
+pub(super) fn check_response(
+    x: PyReadonlyArray2<'_, f64>,
+    y: PyReadonlyArray1<'_, f64>,
+    weights: Option<PyReadonlyArray1<'_, f64>>,
+) -> PyResult<bool> {
+    let x = x.as_array();
+    let weights = weights.as_ref().map(|w| w.as_array());
+    crate::input::check_response(x.nrows(), y.as_array(), weights).map_err(map_err)?;
+    Ok(crate::input::all_finite(&x))
+}
+
+/// The engine's own check of the columns that `terms` read, calling them by
+/// name.
+#[pyfunction]
+pub(super) fn check_columns(
+    x: PyReadonlyArray2<'_, f64>,
+    terms: &Bound<'_, pyo3::types::PyList>,
+    names: Vec<String>,
+) -> PyResult<()> {
+    let terms = build_term_specs(terms)?;
+    let cols = terms.iter().flat_map(TermSpec::cols);
+    crate::input::check_columns(x.as_array(), cols, |c| format!("column {:?}", names[c]))
+        .map_err(map_err)
 }
 
 /// mgcv's default `k` for a thin-plate term of `n_cols` columns.

@@ -46,9 +46,10 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::design::{DesignStrategy, Predictor, PreparedDesign};
 use crate::error::{GamrsError, Result};
-use crate::fit::quantile::{check_prior_weights, check_tau, elf_fitted_gam};
+use crate::fit::quantile::{check_tau, elf_fitted_gam};
 use crate::fit::FittedGam;
 use crate::inner::CholeskySolver;
+use crate::input::{check_response, check_size};
 use crate::outer::BracketedBrent;
 use crate::special::qnorm;
 use crate::traits::OuterSolver;
@@ -190,9 +191,9 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
         log_sigma: fixed,
     } = opts;
     check_tau(tau)?;
-    crate::fit::check_lengths(x, y, prior_weights)?;
-    check_prior_weights(prior_weights)?;
+    check_response(x.nrows(), y, prior_weights)?;
     let prep = design.prepare(x)?;
+    check_size(x.nrows(), prep.x_design.ncols())?;
     // The ELF fits below do not impose shape constraints.
     if prep.constraints.is_some() {
         return Err(crate::fit::canonical::shape_constraints_unsupported(

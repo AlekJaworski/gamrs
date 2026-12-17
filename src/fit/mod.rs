@@ -39,6 +39,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::design::Predictor;
 use crate::error::{GamrsError, Result};
+use crate::input::check_size;
 
 mod bam;
 pub mod canonical;
@@ -438,6 +439,8 @@ pub(crate) fn fit_identifiable(
         aliased_columns, with_zero_coefficients, with_zero_variance, without_columns,
     };
     let dropped = aliased_columns(&prep.x_design, &prep.s_list, prior_weights)?;
+    let (n, p) = prep.x_design.dim();
+    check_size(n, p - dropped.len())?;
     if dropped.is_empty() {
         return fit(prep);
     }
@@ -445,32 +448,6 @@ pub(crate) fn fit_identifiable(
     fitted.beta = with_zero_coefficients(fitted.beta.view(), &dropped);
     fitted.vcov = with_zero_variance(&fitted.vcov, &dropped);
     Ok(fitted)
-}
-
-/// Check `x.nrows() == y.len()` and (optionally) `weights.len() == x.nrows()`.
-pub(crate) fn check_lengths(
-    x: ArrayView2<f64>,
-    y: ArrayView1<f64>,
-    weights: Option<ArrayView1<f64>>,
-) -> Result<()> {
-    let n = x.nrows();
-    if n != y.len() {
-        return Err(GamrsError::InvalidParameter(format!(
-            "x and y must have the same number of rows; got x.nrows()={}, y.len()={}",
-            n,
-            y.len()
-        )));
-    }
-    if let Some(w) = weights {
-        if w.len() != n {
-            return Err(GamrsError::InvalidParameter(format!(
-                "prior_weights length must match x rows; got weights.len()={}, x.nrows()={}",
-                w.len(),
-                n
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Reject negative entries in `y`. Used by count families (Poisson,

@@ -10,6 +10,7 @@ use ndarray::{Array2, ArrayView2};
 
 use crate::basis::RandomEffectsBasis;
 use crate::error::{GamrsError, Result};
+use crate::input::check_columns;
 use crate::traits::Basis;
 
 use super::by::scale_rows;
@@ -79,6 +80,7 @@ pub struct Re;
 
 impl DesignStrategy for Re {
     fn prepare(&self, x: ArrayView2<f64>) -> Result<PreparedDesign> {
+        check_columns(x, [0], |_| "x".into())?;
         let fit = RePredictor::fit_raw(x, 0, None)?;
         let n_levels = fit.levels.len();
         let x_design = prepend_intercept(fit.raw.view());

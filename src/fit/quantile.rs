@@ -248,26 +248,6 @@ pub(crate) fn check_tau(tau: f64) -> Result<()> {
     )))
 }
 
-/// Prior weights of a quantile fit: finite, non-negative, not all zero. Each
-/// multiplies its row's ELF deviance, as in qgam's `elf`, so they are not
-/// normalised: scaling them all by `c` is the fit at σ/c.
-pub(crate) fn check_prior_weights(prior_weights: Option<ArrayView1<f64>>) -> Result<()> {
-    let Some(w) = prior_weights else {
-        return Ok(());
-    };
-    if let Some(&bad) = w.iter().find(|v| !(v.is_finite() && **v >= 0.0)) {
-        return Err(GamrsError::InvalidParameter(format!(
-            "quantile (ELF) prior weights must be finite and >= 0; got {bad}"
-        )));
-    }
-    if w.sum() <= 0.0 {
-        return Err(GamrsError::InvalidParameter(
-            "quantile (ELF) prior weights are all zero".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// σ and λ are positive, or 0 to have them derived from the data.
 fn check_elf_scale(sigma: f64, lambda: f64) -> Result<()> {
     for (name, v) in [("sigma", sigma), ("lambda", lambda)] {
@@ -292,7 +272,6 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     init_lambda: f64,
 ) -> Result<FittedGam> {
     check_tau(tau)?;
-    check_prior_weights(prior_weights)?;
     check_elf_scale(init_sigma, init_lambda)?;
 
     // Fit in units of sd(y). The ELF working weights scale as 1/y², so in raw

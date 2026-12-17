@@ -13,6 +13,7 @@ use crate::error::{GamrsError, Result};
 use crate::family::bam::BamFamily;
 use crate::family::Family;
 use crate::inner::{CholeskySolver, DesignMatrix, LinearSolver};
+use crate::input::check_response;
 use crate::outer::estimate_theta::EstimateThetaNewton;
 use crate::outer::fast_reml::FastRemlNewton;
 use crate::r_rng::RRng;
@@ -43,7 +44,7 @@ where
     V: VarianceFn + Clone,
     Family<L, K, V>: BamFamily,
 {
-    super::check_lengths(x, y, prior_weights)?;
+    check_response(x.nrows(), y, prior_weights)?;
     let w_view = prior_weights.as_ref().map(|w| w.view());
     let prep = match setup_rows(design, x.view(), y.view(), w_view, CHUNK_SIZE) {
         None => design.prepare_with(x, Centring::SweepDrop)?,

@@ -46,9 +46,10 @@ import numpy as np
 from . import _gamrs_native
 from ._coerce import to_1d_array, to_2d_with_columns
 from ._fitter import Gam, _resolve_term_cols
+from ._fitter_terms import check_inputs
 from ._low_level import CrStableTerm, CrTerm, TeTerm, _term_to_tuple
 from ._options import checks_options, fit_quantile_lss_rule, fit_quantile_rule
-from ._quantile_cv import prior_weights, tune_quantile_sigma
+from ._quantile_cv import tune_quantile_sigma
 
 
 
@@ -266,7 +267,8 @@ def fit_quantile(
     y_full = to_1d_array(y, name="y")
     x_2d_contig = np.ascontiguousarray(x_2d_full, dtype=np.float64)
     y_contig = np.ascontiguousarray(y_full, dtype=np.float64)
-    w_arr = None if weights is None else prior_weights(weights, y_contig.shape[0])
+    w_arr = None if weights is None else to_1d_array(weights, name="weights")
+    check_inputs(x_2d_contig, y_contig, w_arr, cols_for_terms, terms)
 
     # Multi-smooth: resolve string-column terms to integer columns up front
     # so the SHASH pilot and the CV folds (which slice X to a bare ndarray,

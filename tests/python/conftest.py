@@ -61,9 +61,9 @@ def max_rel_err(pred: np.ndarray, target: np.ndarray) -> float:
     return float(np.max(np.abs(pred - target) / (np.abs(target) + 1.0)))
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 def rng() -> np.random.Generator:
-    # Fixed seed: synthetic-data smoke tests must be deterministic.
+    # One per test, so a test's data does not depend on which tests ran before.
     return np.random.default_rng(20260529)
 
 

@@ -41,8 +41,8 @@ use super::gaussian::fit_gaussian_from_prep;
 use super::profile_shape::fit_shape_aware_profile;
 use super::quantile::fit_quantile_from_prep;
 use super::{
-    check_lengths, check_y_in_unit, check_y_nonneg, check_y_positive, compute_edf, compute_vcov,
-    FittedGam, LinkKind,
+    check_y_in_unit, check_y_nonneg, check_y_positive, compute_edf, compute_vcov, FittedGam,
+    LinkKind,
 };
 
 mod ocat;
@@ -58,7 +58,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, ConstantVariance, S> for
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         fit_gaussian_from_prep::<S>(prep, x, y, prior_weights)
     }
 }
@@ -72,7 +71,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogitLink, BinomialVariance, S> for Be
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_in_unit(y, "Bernoulli")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -96,7 +94,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, PoissonVariance, S> for Poiss
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_nonneg(y, "Poisson")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -120,7 +117,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, PoissonVariance, S> for Quasi
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_nonneg(y, "QuasiPoisson")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -144,7 +140,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogitLink, BinomialVariance, S> for Qu
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_in_unit(y, "QuasiBinomial")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -168,7 +163,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, GammaVariance, S> for Gamma {
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_positive(y, "Gamma")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -195,7 +189,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<InverseLink, GammaVariance, S> for Gam
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_positive(y, "Gamma")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -219,7 +212,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, InverseGaussianVariance, S> f
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         check_y_positive(y, "InverseGaussian")?;
         fit_pirls_envelope::<_, _, _, _, _, S>(
             prep,
@@ -246,7 +238,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, NegBinVariance, S> for NegBin
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
         let init_theta = family.loss.theta;
-        check_lengths(x, y, prior_weights)?;
         if !(init_theta > 0.0 && init_theta.is_finite()) {
             return Err(GamrsError::InvalidParameter(format!(
                 "NegBin overdispersion init_theta must be a positive finite scalar (small θ → high variance, large θ → Poisson limit); got init_theta={init_theta}"
@@ -373,7 +364,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, TVariance, S> for TDist 
     ) -> Result<FittedGam> {
         let init_nu = family.loss.nu;
         let init_sigma2 = family.loss.sigma2;
-        check_lengths(x, y, prior_weights)?;
         // ν must exceed MIN_DF: the shape transform is θ₁ = log(ν − MIN_DF),
         // so ν ≤ MIN_DF would make the initial log(ν − MIN_DF) non-finite.
         if !(init_nu > TDIST_MIN_DF && init_nu.is_finite()) {
@@ -445,7 +435,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, TweedieVariance, S> for Tweed
         let init_p = family.loss.p;
         let init_phi = family.loss.phi;
         let profile_p = family.loss.profile_p;
-        check_lengths(x, y, prior_weights)?;
         if !(1.0 < init_p && init_p < 2.0) {
             return Err(GamrsError::InvalidParameter(format!(
                 "Tweedie variance power must be in (1, 2) — strict interior \
@@ -514,7 +503,6 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, ElfVariance, S> for ElfL
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
-        check_lengths(x, y, prior_weights)?;
         // tau validation lives in fit_quantile_from_prep (so the
         // helper carries actionable error messages for the row).
         fit_quantile_from_prep::<S>(

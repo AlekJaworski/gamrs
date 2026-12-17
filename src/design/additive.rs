@@ -17,6 +17,7 @@
 use ndarray::{Array2, ArrayView2};
 
 use crate::error::{GamrsError, Result};
+use crate::input::check_columns;
 
 use super::by::ByPredictor;
 use super::cr::{CrPredictor, CrStablePredictor};
@@ -337,16 +338,8 @@ impl Additive {
                 "Additive: terms list must be non-empty".into(),
             ));
         }
-        for (j, t) in self.terms.iter().enumerate() {
-            for c in t.cols() {
-                if c >= x.ncols() {
-                    return Err(GamrsError::InvalidParameter(format!(
-                        "Additive term {j} reads column {c} but x has only {} columns",
-                        x.ncols()
-                    )));
-                }
-            }
-        }
+        let cols = self.terms.iter().flat_map(TermSpec::cols);
+        check_columns(x, cols, |c| format!("x column {c}"))?;
 
         // First pass: build per-term centred designs + per-term penalty
         // *lists* (1 entry for univariate terms, 2 for tensor products) +

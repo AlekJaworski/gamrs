@@ -49,6 +49,7 @@ pub mod family;
 pub mod fit;
 pub mod gamlss;
 pub mod inner;
+pub(crate) mod input;
 pub mod outer;
 pub mod profile;
 pub(crate) mod r_rng;

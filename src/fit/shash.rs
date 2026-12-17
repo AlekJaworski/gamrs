@@ -69,6 +69,7 @@ use crate::gamlss::shash_init::shash_init;
 use crate::gamlss::shash_reml::{
     fit_reml, ShashPenalty, ShashProblem, ShashRemlEval, ShashRemlOpts,
 };
+use crate::input::{check_response, check_size};
 
 /// One fitted shash linear-predictor block: its coefficient slice plus the
 /// predict-time design rebuilder. `predictor == None` marks an intercept-only
@@ -285,24 +286,12 @@ pub fn fit_shash(
     y: ArrayView1<f64>,
     opts: ShashGamOpts,
 ) -> Result<ShashGamFit> {
-    let n = y.len();
-    if n == 0 {
-        return Err(GamrsError::InvalidParameter(
-            "fit_shash: empty response".into(),
-        ));
-    }
+    check_response(x.nrows(), y, None)?;
     if [&mu_terms, &tau_terms, &eps_terms, &phi_terms]
         .iter()
         .any(|t| t.iter().any(TermSpec::is_shape_constrained))
     {
         return Err(super::canonical::shape_constraints_unsupported("shash"));
-    }
-    if x.nrows() != n {
-        return Err(GamrsError::InvalidParameter(format!(
-            "fit_shash: x has {} rows but y has {} entries",
-            x.nrows(),
-            n
-        )));
     }
 
     // ── Build the four per-predictor designs + optional penalties. ──
@@ -313,6 +302,7 @@ pub fn fit_shash(
     let dropped = [drop_mu, drop_tau, drop_eps, drop_phi];
 
     let block_p = [x_mu.ncols(), x_tau.ncols(), x_eps.ncols(), x_phi.ncols()];
+    check_size(y.len(), block_p.iter().sum())?;
 
     // ── Warm-start β via the phase-3 initialiser (ridge 0.0), packed at the
     //    ShashBlocks block offsets (μ at 0, then τ, ε, φ). ──

@@ -7,6 +7,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::Bound;
 
+use crate::input::check_response;
+
 use super::map_err;
 
 pub(super) fn ocat<'py>(
@@ -39,6 +41,7 @@ pub(super) fn ocat<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     let rho_slice: Array1<f64> = theta_arr.slice(ndarray::s![..n_terms]).to_owned();
@@ -187,6 +190,7 @@ pub(super) fn tweedie<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     if theta_arr.len() != n_terms + 2 {
@@ -311,6 +315,7 @@ pub(super) fn scat<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     if theta_arr.len() != n_terms + 2 {
@@ -496,6 +501,7 @@ pub(super) fn negbin<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     if theta_arr.len() != n_terms + 1 {

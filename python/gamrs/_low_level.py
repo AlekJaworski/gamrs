@@ -101,10 +101,6 @@ class GAM:
                 f"GAM fits one predictor; x has {x_arr.shape[1]} columns. "
                 "Use gamrs.Gam for several predictors."
             )
-        if x_arr.shape[0] != y_arr.shape[0]:
-            raise ValueError(
-                f"x and y must have the same length; got x={x_arr.shape[0]}, y={y_arr.shape[0]}"
-            )
         w_arr = (
             _ensure_1d_float64(weights, name="weights") if weights is not None else None
         )
@@ -542,11 +538,6 @@ def fit_additive(
             f"x must be 2-D (n_obs, n_input_dims); got ndim={x_arr.ndim} (shape={x_arr.shape})"
         )
     y_arr = _ensure_1d_float64(y, name="y")
-    if x_arr.shape[0] != y_arr.shape[0]:
-        raise ValueError(
-            f"x and y must have the same number of rows; got x.shape[0]={x_arr.shape[0]}, "
-            f"y.shape[0]={y_arr.shape[0]}"
-        )
     w_arr = (
         _ensure_1d_float64(weights, name="weights") if weights is not None else None
     )

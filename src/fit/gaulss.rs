@@ -35,6 +35,7 @@ use crate::design::{Additive, TermSpec};
 use crate::error::{GamrsError, Result};
 use crate::family::gaussian_identity;
 use crate::fit::{fit_with_design, FittedGam};
+use crate::input::check_response;
 
 /// `E[log|Z|]` for `Z ~ N(0, 1)`. `log σ̂ = E[log|r|] − E[log|Z|]`, so we
 /// subtract this (negative) constant from `log|r|` to debias the init.
@@ -106,12 +107,8 @@ pub fn fit_gaulss(
     y: ArrayView1<f64>,
     opts: GaulssOpts,
 ) -> Result<GaulssFit> {
+    check_response(x.nrows(), y, None)?;
     let n = y.len();
-    if n == 0 {
-        return Err(GamrsError::InvalidParameter(
-            "gaulss: empty response".into(),
-        ));
-    }
     if mu_terms
         .iter()
         .chain(&sigma_terms)
