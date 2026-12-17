@@ -127,3 +127,16 @@ layer over them.
 ## License
 
 MIT. Release notes are in the [changelog](CHANGELOG.md).
+
+## Development
+
+```bash
+git config core.hooksPath .githooks      # formatting, clippy and unit tests before each push
+cargo test --release                     # parity with mgcv, from Rust
+maturin develop --release --features python
+python -m pytest tests/python -m "smoke or parity or slow"
+```
+
+A change that should not move any fit is checked against the build before it
+with [`scripts/compare_builds.py`](scripts/compare_builds.py): about 350 fits
+bit for bit, and the CPU instructions each one takes.
