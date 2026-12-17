@@ -26,7 +26,7 @@
 
 use std::marker::PhantomData;
 
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use ndarray_linalg::Solve;
 
 use crate::design::PreparedDesign;
@@ -297,115 +297,19 @@ impl ProfileShapeNewton {
                 });
             }
 
-            // -----------------------------------------------------------
-            // (1) ρ-Newton step. M-dim Newton on H_ρρ⁻¹ · g_ρ with PSD-fix
-            //     and per-axis cap (matches NewtonWithHalving's structure).
-            // -----------------------------------------------------------
-            let h_psd = make_psd(&h_rho, opts.hess_floor);
-            let step_rho = match h_psd.solve(&(-&g_rho)) {
-                Ok(s) => s,
-                Err(_) => -&g_rho / opts.hess_floor.max(1.0),
-            };
-            // Per-axis cap on ρ direction.
-            let scaled_step_rho = if let Some(ref caps) = rho_caps {
-                let mut shrink = 1.0_f64;
-                for (i, &si) in step_rho.iter().enumerate() {
-                    if si.abs() > caps[i] && si.abs() > 0.0 {
-                        shrink = shrink.min(caps[i] / si.abs());
-                    }
-                }
-                &step_rho * shrink
-            } else {
-                let step_norm = inf_norm_view(&step_rho);
-                if step_norm > opts.max_step {
-                    &step_rho * (opts.max_step / step_norm)
-                } else {
-                    step_rho
-                }
-            };
+            let scaled_step_rho = self.rho_step(&g_rho, &h_rho, rho_caps.as_ref());
 
-            // Line search on the REML value over ρ only (shape stays at
-            // current value). mgcv_rust:3050-3120 uses the same pattern —
-            // the line-search target is just the REML score, no Armijo
-            // angle check on the joint gradient.
-            //
-            // Two-phase strategy port of mgcv_rust:
-            //   Phase A: cheap NoRefresh probes filter out clearly-bad
-            //     halvings (returns None on family-support failure; returns
-            //     a value otherwise). Cheap = one O(p³) Cholesky + dense
-            //     mat-vec, no inner PIRLS iteration.
-            //   Phase B: when NoRefresh suggests improvement, VERIFY with
-            //     full `compute_value` (one PIRLS). NoRefresh approximation
-            //     error in DIFFERENCES (~7 decimal absolute, can be 100%
-            //     relative when |Δv| < 1e-7·|v|) means a NoRefresh-only
-            //     accept can lock onto phantom improvements at the
-            //     optimum. The verify step catches that.
-            //
-            // Net cost: cheap PIRLS-free probes for rejected halvings;
-            // 1 PIRLS for the accepted halving. Vs the prior path (1
-            // PIRLS per halving including all 20 rejects), we save N−1
-            // PIRLS where N is the number of halvings tried.
-            // Adaptive halving cap (mgcv_rust smooth.rs:2741-2772). See
-            // outer.rs for rationale.
-            let stalled = iter >= 3 && ((v - prev_v).abs() / v.abs().max(1.0) < 1.0e-4);
-            let max_half = if stalled {
-                1
-            } else if grad_norm < 0.1 {
-                10
-            } else if grad_norm < 1.0 {
-                20
-            } else {
-                30
-            };
-            let mut alpha = 1.0_f64;
-            let mut accepted = false;
-            // Snapshot the current shape axes — line-search trials move
-            // only ρ, so the shape entries on every trial come from here.
-            let shape_current: Vec<f64> = (0..n_shape).map(|k| theta[n_terms + k]).collect();
-            let mut accepted_trial: Option<Array1<f64>> = None;
-            for _ in 0..max_half {
-                let mut trial = theta.clone();
-                for i in 0..n_terms {
-                    trial[i] += scaled_step_rho[i] * alpha;
-                }
-                if let Some(ref bnds) = rho_bounds {
-                    for (i, &(lo, hi)) in bnds.iter().enumerate() {
-                        trial[i] = trial[i].clamp(lo, hi);
-                    }
-                }
-                // Shape params unchanged in trial (line search is ρ-only).
-                for (k, &v_k) in shape_current.iter().enumerate() {
-                    trial[n_terms + k] = v_k;
-                }
-
-                score.stats.bump_line_search_trial();
-                // Phase A: cheap NoRefresh probe.
-                let v_nr = score.compute_value_no_refresh(&trial);
-                let nr_suggests_descent = match v_nr {
-                    Some(v_trial) => v_trial.is_finite() && v_trial < v - 1e-10 * v.abs(),
-                    None => true, // unknown → fall through to full PIRLS verify
-                };
-                if !nr_suggests_descent {
-                    alpha *= 0.5;
-                    if alpha < opts.step_min {
-                        break;
-                    }
-                    continue;
-                }
-
-                // Phase B: full PIRLS verify on apparent descent.
-                if let Ok(v_full) = score.compute_value(&trial) {
-                    if v_full.is_finite() && v_full < v - 1e-10 * v.abs() {
-                        accepted_trial = Some(trial);
-                        accepted = true;
-                        break;
-                    }
-                }
-                alpha *= 0.5;
-                if alpha < opts.step_min {
-                    break;
-                }
-            }
+            let accepted_trial = self.rho_line_search(
+                score,
+                &theta,
+                v,
+                prev_v,
+                grad_norm,
+                iter,
+                &scaled_step_rho,
+                rho_bounds.as_ref(),
+            );
+            let mut accepted = accepted_trial.is_some();
             if let Some(trial) = accepted_trial {
                 // One full eval at the accepted point to refresh (g, h, fit).
                 match score.compute_value_grad_hess_rho_only_with_fit(&trial) {
@@ -443,71 +347,8 @@ impl ProfileShapeNewton {
                 });
             }
 
-            // -----------------------------------------------------------
-            // (2) Per-axis 1-D log(θ_k) profile Newton over each shape
-            //     param. Port of mgcv_rust src/smooth.rs:3562-3637 +
-            //     reml/search_vector.rs:66-92 `newton_1d_with_halving`,
-            //     generalised to N≥1 shape axes by looping the same
-            //     central-FD + clamped-Newton + 2-halving sequence over
-            //     each one. NegBin (N=1) → exactly the original behaviour.
-            //     Ocat (N=R-2) → sequential 1-D Newton on each log-gap
-            //     threshold.
-            //
-            //     The FD probes and trials re-solve the inner fit. They used to
-            //     hold β̂ frozen (`score_value_frozen_beta`), which is exact for
-            //     D + Σλβ'Sβ (envelope) but not for log|H|, whose β-chain
-            //     through dβ̂/dθ it dropped: NegBin stopped with a true
-            //     ∂V/∂log θ of −4.4e-3 on every seed tried.
-            // -----------------------------------------------------------
-            let h_th: f64 = 1e-3; // mgcv_rust:3569
-            let mut any_shape_moved = false;
-            for k in 0..n_shape {
-                let axis = n_terms + k;
-                let log_theta_k = theta[axis];
-                let lo_hi = shape_bounds[k];
-                let step_cap_k = shape_step_caps[k];
-                let rc = v; // current REML value at the accepted ρ + updated shape so far
-
-                let mut t_plus = theta.clone();
-                let mut t_minus = theta.clone();
-                t_plus[axis] = (log_theta_k + h_th).clamp(lo_hi.0, lo_hi.1);
-                t_minus[axis] = (log_theta_k - h_th).clamp(lo_hi.0, lo_hi.1);
-                let rp_v = score.value(&t_plus).unwrap_or(f64::NAN);
-                let rm_v = score.value(&t_minus).unwrap_or(f64::NAN);
-                if !(rp_v.is_finite() && rm_v.is_finite()) {
-                    continue;
-                }
-
-                let dlr = (rp_v - rm_v) / (2.0 * h_th);
-                let d2lr = (rp_v - 2.0 * rc + rm_v) / (h_th * h_th);
-                let denom = d2lr.abs().max(1e-4);
-                let delta = (-(dlr / denom)).max(-step_cap_k).min(step_cap_k);
-                let candidate = (log_theta_k + delta).clamp(lo_hi.0, lo_hi.1);
-
-                let mut new_log_theta = log_theta_k;
-                let mut theta_try = theta.clone();
-                theta_try[axis] = candidate;
-                let r_new = score.value(&theta_try).unwrap_or(f64::NAN);
-                let mut accepted_axis = false;
-                if r_new.is_finite() && r_new < rc {
-                    new_log_theta = candidate;
-                    accepted_axis = true;
-                    v = r_new;
-                }
-                if !accepted_axis {
-                    let half = (log_theta_k + 0.5 * delta).clamp(lo_hi.0, lo_hi.1);
-                    theta_try[axis] = half;
-                    let r_half = score.value(&theta_try).unwrap_or(f64::NAN);
-                    if r_half.is_finite() && r_half < rc {
-                        new_log_theta = half;
-                        v = r_half;
-                    }
-                }
-                if new_log_theta != log_theta_k {
-                    theta[axis] = new_log_theta;
-                    any_shape_moved = true;
-                }
-            }
+            let any_shape_moved =
+                self.profile_shape_axes(score, &mut theta, &mut v, &shape_bounds, &shape_step_caps);
 
             // If any shape axis moved, the ρ-side Hessian / gradient are
             // now stale (the family's θ changed → PIRLS-converged β̂(ρ, θ)
@@ -530,6 +371,227 @@ impl ProfileShapeNewton {
             iters: opts.max_iters,
             grad_norm: inf_norm_view(&g_rho),
         })
+    }
+
+    /// (1) ρ-Newton step. M-dim Newton on H_ρρ⁻¹ · g_ρ with PSD-fix
+    ///     and per-axis cap (matches NewtonWithHalving's structure).
+    fn rho_step(
+        &self,
+        g_rho: &Array1<f64>,
+        h_rho: &Array2<f64>,
+        rho_caps: Option<&Vec<f64>>,
+    ) -> Array1<f64> {
+        let opts = &self.opts;
+        let h_psd = make_psd(h_rho, opts.hess_floor);
+        let step_rho = match h_psd.solve(&(-g_rho)) {
+            Ok(s) => s,
+            Err(_) => -g_rho / opts.hess_floor.max(1.0),
+        };
+        // Per-axis cap on ρ direction.
+        if let Some(caps) = rho_caps {
+            let mut shrink = 1.0_f64;
+            for (i, &si) in step_rho.iter().enumerate() {
+                if si.abs() > caps[i] && si.abs() > 0.0 {
+                    shrink = shrink.min(caps[i] / si.abs());
+                }
+            }
+            &step_rho * shrink
+        } else {
+            let step_norm = inf_norm_view(&step_rho);
+            if step_norm > opts.max_step {
+                &step_rho * (opts.max_step / step_norm)
+            } else {
+                step_rho
+            }
+        }
+    }
+
+    /// Line search on the REML value over ρ only (shape stays at
+    /// current value). mgcv_rust:3050-3120 uses the same pattern —
+    /// the line-search target is just the REML score, no Armijo
+    /// angle check on the joint gradient.
+    ///
+    /// Two-phase strategy port of mgcv_rust:
+    ///   Phase A: cheap NoRefresh probes filter out clearly-bad
+    ///     halvings (returns None on family-support failure; returns
+    ///     a value otherwise). Cheap = one O(p³) Cholesky + dense
+    ///     mat-vec, no inner PIRLS iteration.
+    ///   Phase B: when NoRefresh suggests improvement, VERIFY with
+    ///     full `compute_value` (one PIRLS). NoRefresh approximation
+    ///     error in DIFFERENCES (~7 decimal absolute, can be 100%
+    ///     relative when |Δv| < 1e-7·|v|) means a NoRefresh-only
+    ///     accept can lock onto phantom improvements at the
+    ///     optimum. The verify step catches that.
+    ///
+    /// Net cost: cheap PIRLS-free probes for rejected halvings;
+    /// 1 PIRLS for the accepted halving. Vs the prior path (1
+    /// PIRLS per halving including all 20 rejects), we save N−1
+    /// PIRLS where N is the number of halvings tried.
+    /// Adaptive halving cap (mgcv_rust smooth.rs:2741-2772). See
+    /// outer.rs for rationale.
+    #[allow(clippy::too_many_arguments)]
+    fn rho_line_search<L, K, V, B, S>(
+        &self,
+        score: &ShapeAwareEnvelopeScore<L, K, V, B, FixedAtOneProfile, S>,
+        theta: &Array1<f64>,
+        v: f64,
+        prev_v: f64,
+        grad_norm: f64,
+        iter: usize,
+        scaled_step_rho: &Array1<f64>,
+        rho_bounds: Option<&Vec<(f64, f64)>>,
+    ) -> Option<Array1<f64>>
+    where
+        L: Loss + Clone,
+        K: Link + Clone,
+        V: VarianceFn + Clone,
+        B: ShapeInnerBuilder<L, K, V, S>,
+        S: LinearSolver,
+    {
+        let opts = &self.opts;
+        let n_terms = score.s_list.len();
+        let n_shape = score.family_base.n_shape_params();
+        let stalled = iter >= 3 && ((v - prev_v).abs() / v.abs().max(1.0) < 1.0e-4);
+        let max_half = if stalled {
+            1
+        } else if grad_norm < 0.1 {
+            10
+        } else if grad_norm < 1.0 {
+            20
+        } else {
+            30
+        };
+        let mut alpha = 1.0_f64;
+        // Snapshot the current shape axes — line-search trials move
+        // only ρ, so the shape entries on every trial come from here.
+        let shape_current: Vec<f64> = (0..n_shape).map(|k| theta[n_terms + k]).collect();
+        let mut accepted_trial: Option<Array1<f64>> = None;
+        for _ in 0..max_half {
+            let mut trial = theta.clone();
+            for i in 0..n_terms {
+                trial[i] += scaled_step_rho[i] * alpha;
+            }
+            if let Some(bnds) = rho_bounds {
+                for (i, &(lo, hi)) in bnds.iter().enumerate() {
+                    trial[i] = trial[i].clamp(lo, hi);
+                }
+            }
+            // Shape params unchanged in trial (line search is ρ-only).
+            for (k, &v_k) in shape_current.iter().enumerate() {
+                trial[n_terms + k] = v_k;
+            }
+
+            score.stats.bump_line_search_trial();
+            // Phase A: cheap NoRefresh probe.
+            let v_nr = score.compute_value_no_refresh(&trial);
+            let nr_suggests_descent = match v_nr {
+                Some(v_trial) => v_trial.is_finite() && v_trial < v - 1e-10 * v.abs(),
+                None => true, // unknown → fall through to full PIRLS verify
+            };
+            if !nr_suggests_descent {
+                alpha *= 0.5;
+                if alpha < opts.step_min {
+                    break;
+                }
+                continue;
+            }
+
+            // Phase B: full PIRLS verify on apparent descent.
+            if let Ok(v_full) = score.compute_value(&trial) {
+                if v_full.is_finite() && v_full < v - 1e-10 * v.abs() {
+                    accepted_trial = Some(trial);
+                    break;
+                }
+            }
+            alpha *= 0.5;
+            if alpha < opts.step_min {
+                break;
+            }
+        }
+        accepted_trial
+    }
+
+    /// Per-axis 1-D log(θ_k) profile Newton over each shape
+    /// param. Port of mgcv_rust src/smooth.rs:3562-3637 +
+    /// reml/search_vector.rs:66-92 `newton_1d_with_halving`,
+    /// generalised to N≥1 shape axes by looping the same
+    /// central-FD + clamped-Newton + 2-halving sequence over
+    /// each one. NegBin (N=1) → exactly the original behaviour.
+    /// Ocat (N=R-2) → sequential 1-D Newton on each log-gap
+    /// threshold.
+    ///
+    /// The FD probes and trials re-solve the inner fit. They used to
+    /// hold β̂ frozen (`score_value_frozen_beta`), which is exact for
+    /// D + Σλβ'Sβ (envelope) but not for log|H|, whose β-chain
+    /// through dβ̂/dθ it dropped: NegBin stopped with a true
+    /// ∂V/∂log θ of −4.4e-3 on every seed tried.
+    fn profile_shape_axes<L, K, V, B, S>(
+        &self,
+        score: &ShapeAwareEnvelopeScore<L, K, V, B, FixedAtOneProfile, S>,
+        theta: &mut Array1<f64>,
+        v: &mut f64,
+        shape_bounds: &[(f64, f64)],
+        shape_step_caps: &[f64],
+    ) -> bool
+    where
+        L: Loss + Clone,
+        K: Link + Clone,
+        V: VarianceFn + Clone,
+        B: ShapeInnerBuilder<L, K, V, S>,
+        S: LinearSolver,
+    {
+        let n_terms = score.s_list.len();
+        let n_shape = shape_bounds.len();
+        let h_th: f64 = 1e-3; // mgcv_rust:3569
+        let mut any_shape_moved = false;
+        for k in 0..n_shape {
+            let axis = n_terms + k;
+            let log_theta_k = theta[axis];
+            let lo_hi = shape_bounds[k];
+            let step_cap_k = shape_step_caps[k];
+            let rc = *v; // current REML value at the accepted ρ + updated shape so far
+
+            let mut t_plus = theta.clone();
+            let mut t_minus = theta.clone();
+            t_plus[axis] = (log_theta_k + h_th).clamp(lo_hi.0, lo_hi.1);
+            t_minus[axis] = (log_theta_k - h_th).clamp(lo_hi.0, lo_hi.1);
+            let rp_v = score.value(&t_plus).unwrap_or(f64::NAN);
+            let rm_v = score.value(&t_minus).unwrap_or(f64::NAN);
+            if !(rp_v.is_finite() && rm_v.is_finite()) {
+                continue;
+            }
+
+            let dlr = (rp_v - rm_v) / (2.0 * h_th);
+            let d2lr = (rp_v - 2.0 * rc + rm_v) / (h_th * h_th);
+            let denom = d2lr.abs().max(1e-4);
+            let delta = (-(dlr / denom)).max(-step_cap_k).min(step_cap_k);
+            let candidate = (log_theta_k + delta).clamp(lo_hi.0, lo_hi.1);
+
+            let mut new_log_theta = log_theta_k;
+            let mut theta_try = theta.clone();
+            theta_try[axis] = candidate;
+            let r_new = score.value(&theta_try).unwrap_or(f64::NAN);
+            let mut accepted_axis = false;
+            if r_new.is_finite() && r_new < rc {
+                new_log_theta = candidate;
+                accepted_axis = true;
+                *v = r_new;
+            }
+            if !accepted_axis {
+                let half = (log_theta_k + 0.5 * delta).clamp(lo_hi.0, lo_hi.1);
+                theta_try[axis] = half;
+                let r_half = score.value(&theta_try).unwrap_or(f64::NAN);
+                if r_half.is_finite() && r_half < rc {
+                    new_log_theta = half;
+                    *v = r_half;
+                }
+            }
+            if new_log_theta != log_theta_k {
+                theta[axis] = new_log_theta;
+                any_shape_moved = true;
+            }
+        }
+        any_shape_moved
     }
 }
 
