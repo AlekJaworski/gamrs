@@ -56,6 +56,10 @@ is locked. Versions correspond to the published PyPI wheels.
   mgcv's 19.64, Tweedie 8.42 against 10.09, and Bernoulli under `efs` 4.00
   against 7.19. They now match mgcv: edf to 1e-3, the predictor to 1e-4 sd.
   Gaussian, Poisson and Bernoulli under REML were right and do not move.
+- **`TiTerm` has all its coefficients.** It centred each margin, as mgcv
+  does, and then constrained the product once more, which mgcv does not. Every
+  `ti` fit had one coefficient too few and was up to 0.7 sd of the predictor
+  from mgcv. Saved models still predict what they did.
 - **`ocat` fits are mgcv's.** Ordered-categorical models had a solver of their
   own that penalised directions mgcv leaves free, counted each penalty's rank
   one short, and kept the gaps between cut points below 20. With two smooths

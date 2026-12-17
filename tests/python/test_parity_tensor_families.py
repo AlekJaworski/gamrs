@@ -49,6 +49,17 @@ def test_te_matches_mgcv(family):
     assert off < 1e-4
 
 
+@pytest.mark.parametrize("family", FAMILIES)
+def test_ti_matches_mgcv(family):
+    data = load_fixture("tensor_families")
+    case = case_of(data, family, "ti", "REML")
+    gam, off = fit(data, case)
+    assert gam.converged_
+    assert len(gam._fitted.beta) == case["n_coef"]
+    assert gam.edf_total_ == pytest.approx(case["edf"], abs=2e-3)
+    assert off < 5e-4
+
+
 @pytest.mark.parametrize("family", ["poisson", "bernoulli"])
 def test_te_under_fellner_schall_reaches_the_reml_fit(family):
     """mgcv's own ``efs`` stops up to 0.4 edf short of its REML optimum."""

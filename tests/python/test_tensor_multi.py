@@ -3,9 +3,8 @@ tensor interaction ``TiTerm`` (mgcv ``ti``) Python dispatch.
 
 Mirrors ``tests/tensor_multi_smoke.rs`` at the Python layer: the typed
 terms must import, dispatch through ``gamrs.fit_additive`` to the native
-n-margin builders, converge, and produce finite predictions. No mgcv
-n-margin te/ti fixture exists, so this is a smoke + equivalence guard, not
-a numerical-parity gate.
+n-margin builders, converge, and produce finite predictions. mgcv parity is
+in ``test_parity_tensor_families.py``.
 """
 
 from __future__ import annotations

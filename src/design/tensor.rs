@@ -399,7 +399,7 @@ impl TensorTermFit {
 /// Predict-time rebuilder for an n-margin tensor product (`te`) or tensor
 /// interaction (`ti`). Holds each margin's knot grid + optional per-margin
 /// centring matrix (used by `ti` to strip each margin's main effect) and
-/// the single tensor-level sum-to-zero centring matrix.
+/// the tensor-level centring matrix.
 ///
 /// For `te` the per-margin centrings are absent (uncentred marginals,
 /// matching mgcv `mc[i] = FALSE`); for `ti` each margin carries an
@@ -414,8 +414,8 @@ pub struct TensorMultiPredictor {
     /// Optional per-margin sum-to-zero centring matrix. `None` for `te`
     /// (uncentred marginals); `Some((k_i, k_i - 1))` for `ti`. Length `D`.
     pub margin_centrings: Vec<Option<Array2<f64>>>,
-    /// Tensor-level sum-to-zero centring matrix, shape
-    /// `(prod_k, prod_k - 1)`. Applied AFTER the row-wise Kronecker.
+    /// Applied after the row-wise Kronecker: `(prod_k, prod_k − 1)`
+    /// sum-to-zero for `te`, the identity for `ti`.
     pub centring: Array2<f64>,
 }
 
@@ -488,9 +488,9 @@ impl TensorMultiPredictor {
 /// `te` (uncentred marginals) and `ti` (per-margin sum-to-zero so main
 /// effects are excluded).
 pub(super) struct TensorMultiTermFit {
-    /// `(n, prod_k - 1)` design in the centred frame.
+    /// `(n, prod_k - 1)` for `te`, `(n, prod_k)` for `ti`.
     pub(super) design: Array2<f64>,
-    /// Per-margin penalties in the centred frame. Length `D` (one
+    /// Per-margin penalties in the design's frame. Length `D` (one
     /// smoothing parameter per margin).
     pub(super) s_list_term: Vec<Array2<f64>>,
     pub(super) predictor: TensorMultiPredictor,
@@ -619,9 +619,13 @@ impl TensorMultiTermFit {
             s_te_raw.push(s_lifted);
         }
 
-        // Single sum-to-zero constraint on the WHOLE tensor product.
-        let t = raw_design.sum_axis(ndarray::Axis(0));
-        let centring = crate::transform::nullspace_householder_pub(t.view());
+        // ti's centred margins already leave the constant out of its span.
+        let centring = if interaction {
+            Array2::eye(prod_k)
+        } else {
+            let t = raw_design.sum_axis(ndarray::Axis(0));
+            crate::transform::nullspace_householder_pub(t.view())
+        };
         let design = raw_design.dot(&centring);
 
         // Rotate penalties through the tensor-level constraint.

@@ -146,8 +146,6 @@ def workloads() -> dict[str, tuple]:
             gam(f"{family}/{method}", y, family=family, terms=two, method=method)
             gam(f"{family}/{method}/weighted", y, w, family=family, terms=two, method=method)
         for label, chosen in terms.items():
-            if family == "ocat" and label in ("te", "te3", "ti"):
-                continue  # 75 s, minutes and 9 s on 900 rows: the search runs away
             gam(f"{label}/{family}", y, family=family, terms=chosen)
         gam(f"select/{family}", y, family=family, terms=two, select=True)
     for shape in ("increasing", "decreasing"):
