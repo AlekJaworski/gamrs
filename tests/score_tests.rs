@@ -162,7 +162,8 @@ fn tdist_analytic_shape_grad_matches_fd() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -231,9 +232,9 @@ fn tdist_analytic_shape_grad_matches_fd() {
 /// two shape axes — and used to say of the third "g[0] is the λ-envelope
 /// gradient (verified separately)". It was not, for scat or for Tweedie, and
 /// it was wrong: `compute_rho_envelope_gradient` carried a
-/// `∂ridge/∂ρ_j · tr(H⁻¹)/2` term for a λ-dependent ridge that only
-/// `OcatInner` bakes into the factor the score reads (`PirlsInner` hands back
-/// an UNRIDGED factor, `linalg.rs::factor_and_solve`). Differentiating a ridge
+/// `∂ridge/∂ρ_j · tr(H⁻¹)/2` term for a λ-dependent ridge that is
+/// not in the factor the score reads (`PirlsInner` hands back an UNRIDGED
+/// factor, `linalg.rs::factor_and_solve`). Differentiating a ridge
 /// that is not in `A` adds a term proportional to λ·tr(A⁻¹) to a gradient
 /// whose true value decays like 1/λ. Measured on the probes below, the error
 /// was exactly proportional to λ: 1.1e-2 at ρ=0, 5.7e-1 at ρ=4, 3.1e1 at ρ=8,
@@ -302,7 +303,8 @@ fn tdist_analytic_rho_grad_matches_fd() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -411,7 +413,8 @@ fn tweedie_analytic_shape_grad_matches_fd() {
         profile: OwnedByLossProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -435,8 +438,7 @@ fn tweedie_analytic_shape_grad_matches_fd() {
         // All three axes, ρ included. g[0] used to be skipped here on the
         // claim that it was "verified by a separate test" — it was not, for
         // this family or for scat, and it was wrong: the shape-aware score
-        // differentiated a λ-dependent ridge that only `OcatInner` puts in
-        // the factor it hands back (`ShapeInnerBuilder::score_ridge_scale`).
+        // differentiated a λ-dependent ridge that is not in the factor.
         // At the first probe that read +3.763e-2 against an FD of +9.567e-3.
         // FD tolerance is loose because the score value contains a Dunn-Smyth
         // series sum that contributes O(1e2) noise to FD at moderate
@@ -498,7 +500,8 @@ fn tweedie_analytic_hess_matches_fd_on_grad() {
         profile: OwnedByLossProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -609,7 +612,8 @@ fn debug_tweedie_real_data_grad_walk() {
         profile: OwnedByLossProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -763,7 +767,8 @@ fn negbin_multismooth_analytic_grad_matches_fd() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -897,7 +902,8 @@ fn nb_hess_microbench() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
     let theta = Array1::from_vec(vec![1.0, 1.0, 1.0]);
@@ -976,7 +982,8 @@ fn nb_hess_microbench() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
     let theta1 = Array1::from_vec(vec![1.0, 1.0]);
@@ -1064,7 +1071,8 @@ fn negbin_multismooth_analytic_hess_matches_fd_on_grad() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -1182,7 +1190,8 @@ fn tdist_analytic_hess_matches_fd_on_grad() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -1300,7 +1309,8 @@ fn tdist_multismooth_hess_matches_fd_away_from_initial_shape() {
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
 
@@ -1418,7 +1428,8 @@ fn tweedie_multismooth_rho_grad_matches_fd() {
             profile: OwnedByLossProfile,
             _solver: std::marker::PhantomData,
             accepted_state: std::cell::RefCell::new(None),
-            last_eta: std::cell::RefCell::new(None),
+            last_fit: std::cell::RefCell::new(None),
+            accepted_fit: std::cell::RefCell::new(None),
             stats: gamrs::stats::FitStats::new(),
         };
         for rho in [[3.0, 4.0], [8.0, 2.0]] {

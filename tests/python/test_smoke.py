@@ -548,61 +548,27 @@ def test_auto_k_works_with_parametric_terms(rng):
     assert abs(g.coef_[-1] - 1.7) < 0.05
 
 
-def test_ocat_single_smooth_usable(rng):
-    """Single-smooth ocat: regression guard on `predict_proba` quality
-    and well-formedness. With the `(-3, 3)` log-gap bounds + projected-
-    gradient KKT check, single-smooth ocat now converges cleanly on
-    typical fixtures (the bound is hit and the projected gradient on
-    the ρ axis is small). Pin both converged_=True and the proba
-    quality so a regression in either is visible."""
+@pytest.mark.parametrize("smooths", [1, 2])
+def test_ocat_on_separated_categories_is_usable(rng, smooths):
+    """Categories cut from a smooth with no noise. The cut points and the
+    smooth can grow together for ever, so ``converged_`` is often False; mgcv
+    mostly stops with "inner loop 1; can't correct step size"."""
     n = 1200
-    x = rng.uniform(0, 10, n)
-    eta_true = np.sin(x)
-    qs = np.quantile(eta_true, [0.25, 0.5, 0.75])
-    y = (np.digitize(eta_true, qs) + 1).astype(float)
-    g = gamrs.Gam(family="ocat", r=4).fit(x, y)
-    assert g.converged_, (
-        f"single-smooth ocat regressed: converged_={g.converged_}, "
-        f"n_iters={g.n_iters_}, λ={g.lambda_}"
-    )
-    proba = g.predict_proba(x)
-    assert proba.shape == (n, 4)
-    np.testing.assert_allclose(proba.sum(axis=1), 1.0, atol=1e-10)
-    acc = float((np.argmax(proba, axis=1) + 1 == y).mean())
-    assert acc > 0.95
-
-
-def test_ocat_multi_smooth_predict_proba_usable(rng):
-    """Multi-smooth ocat on NEAR-SEPARABLE data (noiseless quantile-cut
-    categories): converged_ may be False because the latent scale wants to
-    blow up (θ pins at the ±3 bound). This is the exact regime where mgcv
-    itself converges to a degenerate θ≈181 solution or aborts with "inner
-    loop 1; can't correct step size" — gamrs's θ-bound keeps it stable and
-    the conservative flag is correct. `predict_proba` is scale-invariant
-    under the ridge and stays accurate, so pin that it's still usable.
-
-    The well-posed (noisy-latent) regime — where gamrs converges and matches
-    mgcv — is covered by test_parity_multismooth.py::test_additive_ocat_parity.
-    """
-    n = 1500
-    X = np.column_stack([rng.uniform(0, 10, n), rng.uniform(0, 10, n)])
-    eta = np.sin(X[:, 0]) + 0.5 * np.sin(X[:, 1] * 0.5)
-    qs = np.quantile(eta, [0.25, 0.5, 0.75])
-    y = (np.digitize(eta, qs) + 1).astype(float)
+    X = rng.uniform(0, 10, (n, smooths))
+    eta = np.sin(X[:, 0])
+    if smooths == 2:
+        eta = eta + 0.5 * np.sin(X[:, 1] * 0.5)
+    y = (np.digitize(eta, np.quantile(eta, [0.25, 0.5, 0.75])) + 1).astype(float)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         g = gamrs.Gam(
-            family="ocat", r=4,
-            terms=[gamrs.CrTerm(0, k=8), gamrs.CrTerm(1, k=8)],
+            family="ocat", r=4, terms=[gamrs.CrTerm(j, k=10) for j in range(smooths)]
         ).fit(X, y)
-    # Probabilities must be well-formed regardless of convergence flag.
+    assert g.edf_total_ <= len(g.coef_)
     proba = g.predict_proba(X)
     assert proba.shape == (n, 4)
     np.testing.assert_allclose(proba.sum(axis=1), 1.0, atol=1e-10)
-    # Classification accuracy ≥ 95% — captures "the fit is usable" even
-    # if the optimisation didn't formally converge.
-    acc = float((np.argmax(proba, axis=1) + 1 == y).mean())
-    assert acc > 0.95
+    assert (np.argmax(proba, axis=1) + 1 == y).mean() > 0.98
 
 
 def test_ocat_predict_proba_shape_and_row_sums(rng):

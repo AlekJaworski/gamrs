@@ -11,28 +11,22 @@
 //! `DesignStrategy::prepare(x)` — basis choice is decoupled from family
 //! dispatch.
 
-use std::marker::PhantomData;
-
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::design::PreparedDesign;
 use crate::error::{GamrsError, Result};
 use crate::family::{
     bernoulli_logit, gamma_inverse, gamma_log, inverse_gaussian_log, negbin_log, ocat_identity,
-    poisson_log, quasibinomial_logit, quasipoisson_log, tdist_identity, tweedie_log,
-    tweedie_log_fixed_p, Bernoulli, BinomialVariance, ConstantVariance, ElfLoss, ElfVariance,
-    Family, Gamma, GammaVariance, Gaussian, IdentityLink, InverseGaussian, InverseGaussianVariance,
-    InverseLink, LogLink, LogitLink, NegBin, NegBinVariance, OcatLoss, OcatVariance, Poisson,
-    PoissonVariance, QuasiBinomial, QuasiPoisson, TDist, TVariance, Tweedie, TweedieVariance,
-    TDIST_MIN_DF,
+    ocat_init_theta, poisson_log, quasibinomial_logit, quasipoisson_log, tdist_identity,
+    tweedie_log, tweedie_log_fixed_p, Bernoulli, BinomialVariance, ConstantVariance, ElfLoss,
+    ElfVariance, Family, Gamma, GammaVariance, Gaussian, IdentityLink, InverseGaussian,
+    InverseGaussianVariance, InverseLink, LogLink, LogitLink, NegBin, NegBinVariance, OcatLoss,
+    OcatVariance, Poisson, PoissonVariance, QuasiBinomial, QuasiPoisson, TDist, TVariance, Tweedie,
+    TweedieVariance, TDIST_MIN_DF,
 };
-use crate::inner::{GaussianInnerFit, LinearSolver, PirlsOpts};
-use crate::outer::NewtonWithHalving;
-use crate::score::{
-    FixedAtOneProfile, MgcvTwoSigmaProfile, OcatInnerBuilder, OwnedByLossProfile,
-    PirlsInnerBuilder, ShapeAwareEnvelopeScore, ShapeInnerBuilder,
-};
-use crate::traits::{CoordsKind, InnerSolver, Loss, OuterSolver};
+use crate::inner::LinearSolver;
+use crate::score::{FixedAtOneProfile, MgcvTwoSigmaProfile, OwnedByLossProfile, PirlsInnerBuilder};
+use crate::traits::Loss;
 
 use super::canonical::FamilyFitWithSolver;
 use super::driver::{fit_pirls_envelope, fit_shape_aware};
@@ -40,10 +34,7 @@ use super::driver::{LambdaInit, MgcvInit};
 use super::gaussian::fit_gaussian_from_prep;
 use super::profile_shape::fit_shape_aware_profile;
 use super::quantile::fit_quantile_from_prep;
-use super::{
-    check_y_in_unit, check_y_nonneg, check_y_positive, compute_edf, compute_vcov, FittedGam,
-    LinkKind,
-};
+use super::{check_y_in_unit, check_y_nonneg, check_y_positive, FittedGam, LinkKind};
 
 mod ocat;
 

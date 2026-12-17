@@ -347,9 +347,6 @@ pub fn add_penalties(
 /// against a relative tolerance.
 ///
 /// Returns the mathematically-correct count of positive eigenvalues.
-/// Some downstream score paths (ocat in particular) apply a per-family
-/// "mgcv heuristic" rank adjustment via `Loss::score_rank_adjustment`
-/// to match mgcv's `non_zero_rows − 2` convention for CR splines.
 pub(crate) fn rank_and_log_pseudo_det(s: ArrayView2<f64>) -> Result<(usize, f64)> {
     // Outside its block a penalty only adds zero eigenvalues.
     let PenaltyBlock { range, diagonal } = PenaltyBlock::of(s);

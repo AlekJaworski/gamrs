@@ -102,6 +102,15 @@ pub trait Loss {
         None
     }
 
+    /// Where the next inner fit starts, given the η fitted at the shape
+    /// parameters of `previous`.
+    fn start_from(&self, _previous: &Self, eta: ndarray::ArrayView1<f64>) -> ndarray::Array1<f64>
+    where
+        Self: Sized,
+    {
+        eta.to_owned()
+    }
+
     /// Profile σ̂²(ρ) that solves `∂REML/∂σ² = 0` at fixed ρ — i.e. the
     /// σ² that the REML score formula plugs in for THIS family's
     /// saturated log-lik. Default is mgcv's Gaussian closed form
@@ -437,57 +446,16 @@ pub trait Loss {
         Vec::new()
     }
 
-    /// Per-family rank adjustment applied at the score-formula's
-    /// `Σ rank·log λ` term. Default 0 (use the mathematically-correct
-    /// positive-eigenvalue count). Ocat returns −1 to match v0.x's mgcv
-    /// `non_zero_rows − 2` heuristic for centered CR splines — closes the
-    /// 1.23-unit score-formula offset that was driving 5.95% multi-smooth
-    /// ocat μ-RMSE (parity diagnostic 2026-05-28).
-    ///
-    /// **Why family-scoped, not basis-scoped**: empirically, applying this
-    /// adjustment globally regresses Gaussian additive and other shape-aware
-    /// families that had been at their existing "documented parity floor"
-    /// thanks to a different error cancellation. The mgcv heuristic is
-    /// mathematically off-by-one for centered CR but downstream code
-    /// (PIRLS, σ̂², etc.) is wired around that convention in family-specific
-    /// ways. Ocat is the only family whose convergence basin was visibly
-    /// driven by this; others stay on `0` until per-family investigation.
-    fn score_rank_adjustment(&self) -> i32 {
-        0
-    }
-
     /// Per-family inner-PIRLS β-change convergence tolerance. Default
     /// `1e-9` (gamrs's historical PirlsOpts default). Families that need
     /// to match v0.x's per-family inner-PIRLS tolerance override:
-    /// ocat returns `1e-8` matching `fit_pirls_ocat`'s `tolerance` arg
-    /// passed from `lib.rs:968`.
+    /// scat returns `1e-8`.
     ///
     /// The hook lets the shape-aware driver pass v0.x's per-family
     /// tolerance into `PirlsOpts.dev_rel_tol` at score construction —
     /// shrinks the Layer-3 β-residual to v0.x's stopping point.
     fn pirls_dev_rel_tol(&self) -> f64 {
         1.0e-9
-    }
-
-    /// Force the joint-Newton outer to use full FD on the REML score
-    /// VALUE (instead of the analytic-IFT/FD-on-grad path) when computing
-    /// the joint Hessian. Default `false` — families with reliable
-    /// analytic shape derivatives stay on the cheaper IFT path.
-    ///
-    /// **Ocat returns `true`**: the ordered-thresholds + η surface has a
-    /// near-flat coordinated-shift ridge that the partial-analytic Hessian
-    /// captures poorly (FD-on-analytic-grad along the shape axes leaves
-    /// the ρ-θ off-diagonal information sparse). mgcv_rust uses full FD
-    /// on the score value for ocat exactly for this reason — see
-    /// `~/vibe_coding/nn_exploring/src/smooth.rs:622` (`reml_joint_ocat_finite_diff`).
-    ///
-    /// Cost: `1 + 2·d²` PIRLS solves per outer iter (d = n_terms +
-    /// n_shape) vs `1 + 2·n_shape` for the IFT path. For ocat at multi-
-    /// smooth with R=4 and 2 smooths, d=4 → 33 PIRLS/iter vs 5. Slower
-    /// per iter, but the joint Hessian captures cross-coupling that
-    /// stabilises the outer Newton on the scale-indeterminacy ridge.
-    fn prefers_full_fd_hessian(&self) -> bool {
-        false
     }
 
     /// Analytic contribution to the score's gradient w.r.t. THIS loss's

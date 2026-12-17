@@ -52,9 +52,6 @@ use super::{compute_edf, compute_edf_per_term, compute_vcov, FittedGam, LinkKind
 ///
 /// Used by:
 /// - **NegBin** (`PirlsInnerBuilder`, n_shape=1): single log θ axis.
-/// - **Ocat** (`OcatInnerBuilder`, n_shape=R-2): one axis per log-gap
-///   threshold. Sequential 1-D Newton on each, then one β refresh at the
-///   end of the iter.
 ///
 /// `S: LinearSolver` propagates from the inner builder to the emitted fit.
 /// `B: ShapeInnerBuilder<L, K, V, S>` is the inner-fit factory.
@@ -95,15 +92,16 @@ where
             s_blocks: Default::default(),
             family_base: family_base.clone(),
             rank_s_list: prep.rank_s_list.clone(),
-            mp: prep.mp,
             log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
+            mp: prep.mp,
             coords: CoordsKind::Identity,
             pirls_opts,
             inner_builder: inner_builder.clone(),
             profile: FixedAtOneProfile,
             _solver: PhantomData,
             accepted_state: std::cell::RefCell::new(None),
-            last_eta: std::cell::RefCell::new(None),
+            last_fit: std::cell::RefCell::new(None),
+            accepted_fit: std::cell::RefCell::new(None),
             stats: crate::stats::FitStats::new(),
         };
 
@@ -140,7 +138,7 @@ where
     };
     // Started from the search's last η, as in driver.rs.
     let final_fit: GaussianInnerFit<S> =
-        final_inner(score.last_eta.borrow().clone()).fit(&rho_hat)?;
+        score.final_fit(&family_final.loss, |eta| final_inner(eta).fit(&rho_hat))?;
 
     let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
     let scale = scale_fn(&family_final, &final_fit, &outer.theta);
@@ -183,11 +181,9 @@ where
 /// block (plus the M-dim ρ-Newton above it).
 ///
 /// Specialised to `ShapeAwareEnvelopeScore<L, K, V, B, FixedAtOneProfile, S>`
-/// with arbitrary shape axis count:
-/// - NegBin: 1 shape param (`log θ`), uses `PirlsInnerBuilder`.
-/// - Ocat: R-2 shape params (R-2 log-gap thresholds), uses `OcatInnerBuilder`.
+/// with arbitrary shape axis count; NegBin, with one (`log θ`), is its user.
 ///
-/// TDist / Tweedie still use `NewtonWithHalving` joint Newton via
+/// TDist / Tweedie / Ocat use `NewtonWithHalving` joint Newton via
 /// `fit_shape_aware` — their shape geometry doesn't admit a clean profile
 /// pattern.
 pub(crate) struct ProfileShapeNewton {
@@ -202,9 +198,7 @@ impl ProfileShapeNewton {
     /// Solve. Mirrors `NewtonWithHalving::minimize`'s structure
     /// (outer.rs:86-258) but operates on the **ρ-block only** for the
     /// Newton step and inserts a per-axis 1-D log(θ_k) profile Newton
-    /// after each accepted ρ-step. Generic over the inner builder so it
-    /// covers both NegBin (`PirlsInnerBuilder`) and Ocat
-    /// (`OcatInnerBuilder`).
+    /// after each accepted ρ-step.
     pub fn minimize<L, K, V, B, S>(
         &self,
         score: &ShapeAwareEnvelopeScore<L, K, V, B, FixedAtOneProfile, S>,

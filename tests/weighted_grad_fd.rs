@@ -186,7 +186,8 @@ fn weighted_negbin_grad_matches_fd() {
         profile: FixedAtOneProfile,
         _solver: PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
     // θ = [ρ₀, ρ₁, log θ_nb].
@@ -225,7 +226,8 @@ fn weighted_tweedie_grad_matches_fd() {
         profile: OwnedByLossProfile,
         _solver: PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
     // θ = [ρ₀, ρ₁, log φ, p-coordinate].
@@ -262,7 +264,8 @@ fn weighted_scat_grad_matches_fd() {
         profile: FixedAtOneProfile,
         _solver: PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),
     };
     // θ = [ρ₀, ρ₁, log σ², log(ν − 2)].

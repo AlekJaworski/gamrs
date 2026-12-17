@@ -263,7 +263,6 @@ where
         // 7) Score assembly — same formula as `score_value`
         //    (`score.rs:216-293`), evaluated at β_ls + deviance_ls +
         //    log_det_h from the WLS solve.
-        let rank_adj = family.loss.score_rank_adjustment();
         let mut bsb_total = 0.0_f64;
         let mut log_det_lambda_s = 0.0_f64;
         for j in 0..n_terms {
@@ -271,7 +270,7 @@ where
             let bsb_j: f64 = beta_ls.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
             let lambda_j = rho_slice[j].exp();
             bsb_total += lambda_j * bsb_j;
-            let adj_rank_j = ((self.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
+            let adj_rank_j = self.rank_s_list[j].max(1) as f64;
             log_det_lambda_s += adj_rank_j * rho_slice[j] + self.log_pseudo_det_s_list[j];
         }
 

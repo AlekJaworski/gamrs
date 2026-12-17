@@ -37,22 +37,12 @@ where
     /// ```text
     ///   ∂REML/∂ρ_j = λ_j·β'S_jβ/(2φ)
     ///              + 0.5·λ_j·tr(H⁻¹S_j)                ← Fisher envelope
-    ///              + 0.5·∂ridge/∂ρ_j · tr(H⁻¹)         ← ridge derivative
     ///              + 0.5·Tk·KK'_j                        ← β-chain in log|H|
     ///              − 0.5·adj_rank_j
     /// ```
     ///
-    /// The two "extra" terms — beyond gamrs's prior simple-envelope form —
-    /// are the non-canonical-link / non-Gaussian corrections:
-    ///
-    /// 1. **`∂ridge/∂ρ_j · tr(H⁻¹) / 2`**: post-penalty `max_diag(A)`
-    ///    ridge depends on λ. At `i* = argmax_i |A[i,i]|` (post-pen),
-    ///    `∂A[i*,i*]/∂ρ_j = λ_j·S_j[i*,i*]` (W constant by envelope).
-    ///    **Only for inner solvers that actually ridge the factor the
-    ///    score reads** — see `ShapeInnerBuilder::score_ridge_scale`.
-    ///
-    /// 2. **`Tk·KK'_j / 2`**: W = ½·Dmu2(η) depends on β through η = Xβ,
-    ///    so `∂(X'WX)/∂ρ_j` is non-zero via the chain:
+    /// `Tk·KK'_j / 2` is there because W = ½·Dmu2(η) depends on β through
+    ///    η = Xβ, so `∂(X'WX)/∂ρ_j` is non-zero via the chain:
     ///    `∂β/∂ρ_j = −λ_j·H⁻¹·S_j·β` (IFT on PIRLS score equation),
     ///    `η₁_j = X·∂β/∂ρ_j`,
     ///    `Tk·KK'_j = Σᵢ (∂W_i/∂μ_i) · η₁_j[i] · h_diag[i]`,
@@ -159,16 +149,14 @@ where
     pub(crate) fn newton_rho_gradient(
         &self,
         tk: &crate::inner::TkKKTInputs,
-        family: &Family<L, K, V>,
         rho_slice: &[f64],
         bsb_per_term: &[f64],
         phi: f64,
     ) -> Vec<f64> {
-        let rank_adj = family.loss.score_rank_adjustment();
         (0..self.s_list.len())
             .map(|j| {
                 let lambda_j = rho_slice[j].exp();
-                let adj_rank_j = ((self.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
+                let adj_rank_j = self.rank_s_list[j].max(1) as f64;
                 let tk_j = (&tk.a1 * &tk.eta1_per_term[j] * &tk.lev_uw).sum();
                 lambda_j * bsb_per_term[j] / (2.0 * phi)
                     + 0.5 * lambda_j * tk.tr_a_newton_inv_s_per_term[j]
@@ -189,50 +177,7 @@ where
         newton_tk: Option<&crate::inner::TkKKTInputs>,
     ) -> Vec<f64> {
         let n_terms = self.s_list.len();
-        let rank_adj = family.loss.score_rank_adjustment();
         let n = fit.n;
-        let p = fit.p;
-
-        // The ridge term only exists for inner solvers that actually bake a
-        // λ-dependent ridge into the factor the score reads `log|A|` and
-        // `tr(A⁻¹S_j)` off (ocat does; PIRLS hands back an unridged factor —
-        // see `ShapeInnerBuilder::score_ridge_scale`). Differentiating a ridge
-        // that is not in `A` adds a term growing like λ·tr(A⁻¹) to a gradient
-        // whose true value decays to zero as λ → ∞, which is how it flipped
-        // the sign of scat's ρ-gradient on a shallow ridge.
-        let ridge_scale = self.inner_builder.score_ridge_scale(n_terms);
-        let (i_star, tr_h_inv) = if ridge_scale == 0.0 {
-            (0_usize, 0.0_f64)
-        } else {
-            // Rebuild A_diag = X'WX_diag + Σ λ_j S_j_diag to find i*.
-            // Broadcast: A_diag[c] = Σ_i X[i,c]² · W[i] = (X² · W).col_sum.
-            let mut a_diag = Array1::<f64>::zeros(p);
-            for c in 0..p {
-                let xc = self.x_design.column(c);
-                a_diag[c] = (&xc * &xc * &fit.working_weights).sum();
-            }
-            for j in 0..n_terms {
-                let lambda_j = rho_slice[j].exp();
-                for c in 0..p {
-                    a_diag[c] += lambda_j * self.s_list[j][[c, c]];
-                }
-            }
-            let mut i_star = 0_usize;
-            let mut best = a_diag[0].abs();
-            for c in 1..p {
-                let v = a_diag[c].abs();
-                if v > best {
-                    best = v;
-                    i_star = c;
-                }
-            }
-            // tr(H⁻¹) — diag of A⁻¹ via the fit's factor.
-            let mut id_eye = Array2::<f64>::zeros((p, p));
-            for c in 0..p {
-                id_eye[[c, c]] = 1.0;
-            }
-            (i_star, fit.trace_a_inv(id_eye.view()))
-        };
 
         // Tk·KK' contribution — the β-chain in `log|H|`. `W` depends on β
         // through η = Xβ, so `∂(X'WX)/∂ρ_j` is non-zero even at converged β̂
@@ -260,7 +205,7 @@ where
         // right for identity-link scat/ocat, not for a log-link Newton score
         // (NegBin stopped with a true gradient of 0.01–0.04 against a 8e-5 bar).
         if let Some(tk) = newton_tk {
-            return self.newton_rho_gradient(tk, family, rho_slice, bsb_per_term, phi);
+            return self.newton_rho_gradient(tk, rho_slice, bsb_per_term, phi);
         }
         let ift_rows = family
             .loss
@@ -348,12 +293,10 @@ where
         let mut g = Vec::with_capacity(n_terms);
         for j in 0..n_terms {
             let lambda_j = rho_slice[j].exp();
-            let adj_rank_j = ((self.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
-            let d_ridge_d_rho_j = ridge_scale * lambda_j * self.s_list[j][[i_star, i_star]];
+            let adj_rank_j = self.rank_s_list[j].max(1) as f64;
             g.push(
                 lambda_j * bsb_per_term[j] / (2.0 * phi)
                     + 0.5 * lambda_j * tr_hinv_s_per_term[j]
-                    + 0.5 * d_ridge_d_rho_j * tr_h_inv
                     + 0.5 * tk_kkt_per_term[j]
                     - 0.5 * adj_rank_j,
             );
@@ -494,7 +437,7 @@ where
 
 /// First-divergence dissection of the residual ρ-gradient error.
 ///
-/// After the `score_ridge_scale` fix the scat ρ-gradient still sits ~9.5e-4
+/// With no ridge term in it the scat ρ-gradient still sits ~9.5e-4
 /// relative from a Richardson FD of its own score, stable across `h`, so it is
 /// not FD noise. The gradient is a chain, and this walks it in execution order
 /// so the FIRST stage that disagrees is the one to fix:

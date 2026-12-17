@@ -280,11 +280,6 @@ impl Loss for Tweedie {
         }
     }
 
-    // `score_rank_adjustment` stays at the default 0, not ocat's −1: with −1
-    // the multi-smooth fit moved to a different λ₂ (μ-RMSE 0.0023% → 1.45%)
-    // while gamrs's PIRLS factor is unridged. Revisit with
-    // `scripts/diagnostics/tweedie_parity_layered.py` if a score-side ridge lands.
-
     /// `log φ` keeps the default ±10. The p axis needs more: near either end
     /// of mgcv's map the score is `∝ e^θ`, so the decrease still on offer
     /// equals the gradient. Stopping at θ = −10 forfeited 0.41 REML units on

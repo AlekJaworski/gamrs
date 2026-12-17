@@ -153,15 +153,13 @@ impl Loss for TDist {
     /// call site (`lib.rs:1162`) and the regular outer-fit path both pass
     /// `1e-8` to `fit_pirls_tdist`. gamrs's PirlsOpts default of `1e-9`
     /// stops one decimal later than v0.x, leaving a residual β-gap that
-    /// flows through Layer-3 into the score-formula's `log|H|`. Same
-    /// convention as ocat (commit `4c95a72`).
+    /// flows through Layer-3 into the score-formula's `log|H|`.
     fn pirls_dev_rel_tol(&self) -> f64 {
         1.0e-8
     }
 
-    // NOTE on `score_rank_adjustment`: TDist keeps the trait default `0` —
-    // the mathematically correct positive-eigenvalue count from
-    // `rank_and_log_pseudo_det`. An `-1` override rode in on an unrelated
+    // The score takes each penalty's rank as `rank_and_log_pseudo_det`
+    // counts it. A rank-minus-one override rode in on an unrelated
     // tensor-dispatch commit (`fa3df55`, labelled EXPERIMENTAL) and stayed
     // for three months. It is not a free constant: `log|λS|₊` contributes
     // `-½·rank·ρ` to the score, so dropping the rank by one tilts the whole
@@ -333,8 +331,7 @@ impl Loss for TDist {
     /// `∂ν/∂θ_1 = ν − 2`, `∂q/∂θ_1 = σ²·(ν − 2)` (= `qs_theta1` below).
     ///
     /// The `dmu3` / `dth` / `dmuth` / `dmu2th` arrays already incorporate
-    /// the per-row prior weight (same convention as ocat —
-    /// `family/ocat.rs::ocat_dd_level1`; mgcv `efam.r:2814-2832`).
+    /// the per-row prior weight (mgcv `efam.r:2814-2832`).
     fn level1_shape_derivatives(
         &self,
         y: ndarray::ArrayView1<f64>,

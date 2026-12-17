@@ -137,27 +137,6 @@ impl PyFittedGam {
         Ok(d)
     }
 
-    /// Diagnostic: evaluate the ocat REML score at an arbitrary
-    /// `theta = [ρ_1, …, ρ_T, θ_ocat_1, …]` without re-fitting the
-    /// outer Newton. Re-runs the inner PIRLS at the requested θ and
-    /// returns the score value. Used for parity diagnostics against
-    /// v0.x's `evaluate_reml_ocat_proper_at`.
-    ///
-    /// Requires the fit to be an ocat fit (the caller's responsibility);
-    /// otherwise returns an error.
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_reml_at_ocat<'py>(
-        &self,
-        py: Python<'py>,
-        y: PyReadonlyArray1<'py, f64>,
-        x: PyReadonlyArray2<'py, f64>,
-        theta: PyReadonlyArray1<'py, f64>,
-        n_cats: usize,
-        k_per_term: Vec<usize>,
-    ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        reml_probe::ocat(py, y, x, theta, n_cats, k_per_term)
-    }
-
     /// Diagnostic: evaluate the Tweedie REML score at an arbitrary
     /// `theta = [ρ_1, …, ρ_T, log_φ, p_transform]` without re-fitting the
     /// outer Newton. Re-runs the inner PIRLS at the requested θ and

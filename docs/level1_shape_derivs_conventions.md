@@ -32,8 +32,8 @@ contract is **`Dmu3 := 2 · ∂W/∂η`**, evaluated at the converged η.
 
 ## What `Dmu3 = ∂³D/∂μ³` actually gives (ocat)
 
-Ocat uses its own inner solver (`OcatInner`, `src/inner/gam_fit5.rs:118`) with
-**Newton observed-info working weight** and **identity link**:
+Ocat supplies a **Newton observed-info working weight**
+(`OcatLoss::irls_observed_pair`) and has an **identity link**:
 
 ```
 W_i = ½ · Dmu2_i           (identity link ⇒ μ ≡ η)
@@ -41,7 +41,7 @@ W_i = ½ · Dmu2_i           (identity link ⇒ μ ≡ η)
 ⇒ 2 · ∂W_i/∂η = Dmu3_i.
 ```
 
-So for ocat the two conventions **coincide**, and `ocat_dd_level1` filling
+So for ocat the two conventions **coincide**, and filling
 `Dmu3 = ∂³D/∂μ³` is correct. tdist/scat does the same thing (`tdist.rs:182`
 uses `∂³D/∂μ³`, identity link, and matching Newton weight in its inner —
 the parity tests on scat confirmed this works).
@@ -219,8 +219,8 @@ link + Fisher weights), and the equivalent for Tweedie.
 - Trait definition: `src/traits.rs:44-60` and `:160-175`.
 - Consumer (Tk·KK'): `src/score/shape_aware/gradient.rs:108-154`.
 - Consumer (IFT analytic θ-grad): `src/score/shape_aware/gradient.rs:269-346`.
-- Working ocat impl: `src/family/ocat.rs:226-247` and `ocat_dd_level1` at
-  `:303-416`.
+- Working ocat impl: `OcatLoss::level1_shape_derivatives` in
+  `src/family/ocat.rs`.
 - Working tdist impl: `src/family/tdist.rs:133-214`.
 - Standard PIRLS Fisher weight: `src/inner/pirls.rs:144-148`.
-- gam.fit5 Newton weight (ocat): `src/inner/gam_fit5.rs:117-123`.
+- Newton weight (ocat): `OcatLoss::irls_observed_pair`.

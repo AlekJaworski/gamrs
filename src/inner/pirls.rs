@@ -331,8 +331,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         // score-side log|H| / tk_kkt) see the same `(w, z)` the next outer
         // probe would assemble. Without this they lag by one IRLS iter (μ
         // is updated at the end of each iter, while (w, z) were built at
-        // the top from the previous μ). Mirrors `OcatInner::ocat_loop`'s
-        // final pass at `src/inner/gam_fit5.rs:220-225`. Harmless for
+        // the top from the previous μ). Harmless for
         // Fisher (β converged ⇒ μ unchanged ⇒ same (w, z)), load-bearing
         // for Newton and observed-pair paths (the A⁻¹ materialised in
         // `compute_tk_kkt_inputs` and `fit.a_factor` is built from the SAME μ).

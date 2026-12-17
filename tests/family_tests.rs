@@ -875,9 +875,7 @@ fn ocat_shape_params_roundtrip() {
     }
     let mut ocat2 = OcatLoss::new(ndarray::Array1::from_vec(vec![0.0, 0.0, 0.0]), 5);
     ocat2.set_shape_params(&[0.4, -0.2, 0.7]);
-    assert!((ocat2.thresholds[0] - 0.4).abs() < 1e-14);
-    assert!((ocat2.thresholds[1] - (-0.2)).abs() < 1e-14);
-    assert!((ocat2.thresholds[2] - 0.7).abs() < 1e-14);
+    assert_eq!(ocat2.get_shape_params(), [0.4, -0.2, 0.7]);
 }
 
 #[test]

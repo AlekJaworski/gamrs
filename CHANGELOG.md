@@ -48,6 +48,20 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ### Fixed
 
+- **`ocat` fits are mgcv's.** Ordered-categorical models had a solver of their
+  own that penalised directions mgcv leaves free, counted each penalty's rank
+  one short, and kept the gaps between cut points below 20. With two smooths
+  λ could be out by a factor of 30,000. They now run through the solver every
+  other family uses, with exact derivatives. Five mgcv fits (3 to 5 categories,
+  weights, a rare category) agree to 2e-4 of the predictor's standard
+  deviation where a term is a straight line and to 1e-9 elsewhere, and fits
+  take up to 90% fewer instructions.
+  - Categories that a smooth separates exactly have no best fit, and mgcv
+    mostly stops with an error. gamrs returns a usable fit, now often with
+    `converged_=False`.
+  - Removed: the native `evaluate_reml_at_ocat`, and in Rust the `OcatInner`
+    solver, its builder, and `OcatLoss`'s public fields (use `alpha()` and
+    `n_cats()`).
 - **Steps in the Tweedie series' p-derivative.** `digamma` and `trigamma`
   stopped their asymptotic series too early and were off by up to 1.2e-10
   and 1.9e-10, with a jump each time the argument crossed an integer below 7.

@@ -28,7 +28,7 @@
 //!                    `FixedAtOneProfile`.
 //! - `envelope`     — `EnvelopeScore` (1-D outer Newton, no shape params).
 //! - `shape_aware`  — `ShapeAwareEnvelopeScore`, `ShapeInnerBuilder` trait
-//!                    + `PirlsInnerBuilder` / `OcatInnerBuilder`.
+//!                    + `PirlsInnerBuilder`.
 //!
 //! `log|H|` and `tr(H⁻¹·M)` now live as methods on `GaussianInnerFit<S>`
 //! — the previous standalone `trace_solve` here and `trace_a_inv_s` in
@@ -95,6 +95,6 @@ pub mod shape_aware;
 pub use envelope::{EnvelopeScore, GaussianClosedFormScore};
 pub use profile::{FixedAtOneProfile, MgcvTwoSigmaProfile, OwnedByLossProfile, Profile};
 pub use shape_aware::{
-    OcatInnerBuilder, PirlsInnerBuilder, ShapeAwareEnvelopeScore, ShapeAwareOcatScore,
-    ShapeAwarePirlsScore, ShapeAwarePirlsScoreOwnedPhi, ShapeInnerBuilder,
+    PirlsInnerBuilder, ShapeAwareEnvelopeScore, ShapeAwarePirlsScore, ShapeAwarePirlsScoreOwnedPhi,
+    ShapeInnerBuilder,
 };
