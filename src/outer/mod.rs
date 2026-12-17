@@ -26,6 +26,7 @@ pub use magic::Magic;
 pub use mgcv_newton::MgcvNewton;
 
 use step::inf_norm;
+pub(crate) use step::{nothing_left_to_gain, project_onto_box};
 
 use crate::error::Result;
 use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};

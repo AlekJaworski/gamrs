@@ -99,12 +99,14 @@ class GamAttributes:
         fitted = self._fitted
         if fitted is None or getattr(fitted, "converged", True):
             return
+        reason = getattr(fitted, "stop_reason", None) or "stopped"
         warnings.warn(
-            "the outer optimiser did not reach its gradient tolerance after "
-            f"{getattr(fitted, 'n_iters', 'the maximum')} iterations; the fit is "
-            "returned as it stands (mgcv warns in the same situation rather than "
-            "failing). Check `converged_` and `n_iters_`, and treat lambda_ / edf "
-            "on any near-flat term as a stopping point rather than an estimate.",
+            f"the smoothing-parameter search ended ({reason}) after "
+            f"{getattr(fitted, 'n_iters', 'the maximum')} iterations where the REML "
+            "could still fall; the fit is returned as it stands (mgcv warns in the "
+            "same situation rather than failing). Check `stop_reason_` and "
+            "`outer_grad_norm_`, and treat lambda_ / edf on any near-flat term as a "
+            "stopping point rather than an estimate.",
             UserWarning,
             stacklevel=3,
         )

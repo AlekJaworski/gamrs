@@ -189,13 +189,17 @@ fn newton_says_why_it_stopped() {
     };
     let arrived = run(false, 200);
     assert_eq!(arrived.stop, StopReason::Converged);
+    assert!(arrived.converged);
     assert!((arrived.theta[0] - 40.0).abs() < 1e-6);
 
+    // Gradients of 2.5 and 4 on a score of 7000 used to pass as converged.
     let short = run(false, 3);
     assert_eq!(short.stop, StopReason::IterationLimit);
     assert_eq!(short.outer_stop().grad_norm, 2.5);
+    assert!(!short.converged);
 
     let lost = run(true, 200);
     assert_eq!(lost.stop, StopReason::StepFailed);
     assert_eq!(lost.outer_stop().grad_norm, 4.0);
+    assert!(!lost.converged);
 }

@@ -46,6 +46,20 @@ impl OuterSolver for NewtonWithHalving {
             });
         }
 
+        let propose = |theta: &Array1<f64>, g: &Array1<f64>, h: &Array2<f64>, dim_tol: f64| {
+            let active = step::active_axes(g, h, dim_tol);
+            let (raw_step, pdef) = if opts.mgcv_indefinite {
+                step::mgcv_newton_direction(g, h, &active)
+            } else {
+                (step::newton_direction(g, h, &active, opts.hess_floor), true)
+            };
+            let projected = step::project_onto_box(&raw_step, theta, axis_bounds.as_ref());
+            (
+                pdef,
+                step::cap_step(&projected, axis_caps.as_ref(), opts.max_step),
+            )
+        };
+
         for iter in 0..opts.max_iters {
             if let Some(s) = score.stats() {
                 s.bump_outer();
@@ -100,17 +114,7 @@ impl OuterSolver for NewtonWithHalving {
             // the ordering (Newton direction → project onto box → cap) is fixed
             // here and each stage documents why it sits where it does.
             let dim_tol = score_scale * opts.dim_tol;
-            let active = step::active_axes(&g, &h, dim_tol);
-            let (raw_step, pdef) = if opts.mgcv_indefinite {
-                step::mgcv_newton_direction(&g, &h, &active)
-            } else {
-                (
-                    step::newton_direction(&g, &h, &active, opts.hess_floor),
-                    true,
-                )
-            };
-            let projected = step::project_onto_box(&raw_step, &theta, axis_bounds.as_ref());
-            let scaled_step = step::cap_step(&projected, axis_caps.as_ref(), opts.max_step);
+            let (pdef, scaled_step) = propose(&theta, &g, &h, dim_tol);
 
             // The trial machinery is mgcv's `newton` (`gam.fit3.r:1426-1600`),
             // whose header lists four enhancements for coping with an indefinite
@@ -345,20 +349,7 @@ impl OuterSolver for NewtonWithHalving {
             }
 
             if !accepted {
-                // No trial step improved the score. Whether that means "arrived"
-                // or "stuck" is `step::step_failure_is_convergence`'s call — the
-                // same classifier the iteration-budget exit below uses, so one
-                // standing point cannot be called converged by one exit and not
-                // by the other.
-                let converged = step::step_failure_is_convergence(
-                    &theta,
-                    &g,
-                    &h,
-                    &raw_step,
-                    axis_bounds.as_ref(),
-                    v,
-                    grad_norm,
-                );
+                let converged = step::nothing_left_to_gain(&g, &h, &scaled_step, v, opts.reml_tol);
                 return Ok(OuterFit {
                     theta,
                     value: v,
@@ -375,30 +366,16 @@ impl OuterSolver for NewtonWithHalving {
             }
         }
 
-        // Iteration budget exhausted. mgcv `gam.fit3.r:1653-1658` warns here —
-        // `"Iteration limit reached without full convergence - check carefully"` —
-        // and RETURNS the estimate; it does not fail. gamrs used to raise
-        // `NotConverged` and discard the fit, which made this exit the only one in
-        // the file that throws: the step-failure exit above returns `Ok` with a
-        // classified flag, and `fellner_schall_minimize` returns
-        // `Ok(converged: false)` at its own cap. Same standing point, three
-        // different outcomes depending on which exit happened to fire first.
-        //
-        // What was being discarded, measured on `outer_indefinite_axis` seed 21:
-        // at the cap the score has plateaued to 3e-8 per iteration and the fit is
-        // edf 2.7660 against 2.7660 for the same fit given 20000 iterations — the
-        // remaining descent is 1.3e-8 REML units and $19 on a $550k curve, spent
-        // marching ν from 1369 to 21963 on data that identifies neither. Raising
-        // the budget is the wrong lever; returning what mgcv would return is the
-        // right one. Callers that must distinguish "converged inside the budget"
-        // from "hit the cap" compare `iterations` against `max_iters`, and the
-        // Python wrapper warns whenever `converged` comes back false.
+        // mgcv (`gam.fit3.r:1653-1658`) warns here and returns the estimate.
+        // Converged when the next step would gain nothing, as at a failed step:
+        // on `outer_indefinite_axis` seed 21 the score moves 3e-8 an iteration.
+        let (_, next) = propose(&theta, &g, &h, (v.abs() + 1.0) * opts.dim_tol);
         Ok(OuterFit {
+            converged: step::nothing_left_to_gain(&g, &h, &next, v, opts.reml_tol),
             theta,
             value: v,
             grad_norm: inf_norm(&g),
             iterations: opts.max_iters,
-            converged: step::relaxed_grad_converged(inf_norm(&g), v),
             stop: StopReason::IterationLimit,
         })
     }

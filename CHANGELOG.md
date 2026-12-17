@@ -18,6 +18,17 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ### Changed
 
+- **`converged_` is `False` when the search stopped where the REML could
+  still fall.** After a failed step, or at the iteration limit, a fit used to
+  count as converged when its gradient was below 1e-3 of the score, a bar
+  200 times looser than mgcv's. It now counts when the step it would take
+  next, by the quadratic model, lowers the REML by no more than the
+  score-change tolerance. On 840 varied fits and the 352 comparison fits,
+  three flags change, all to `False`, and every number is unchanged: two
+  orderings of one negative binomial fit that stopped 1.4e-4 REML units above
+  a lower point, and a weighted quasibinomial fit that stopped 0.15 in log λ
+  short of mgcv's.
+
 - **`TpsTerm` is now mgcv's thin-plate regression spline.** It was a different
   basis: its knots were evenly spaced rows, so shuffling the rows moved
   predictions, and its penalty also shrank straight-line trends, so a flat

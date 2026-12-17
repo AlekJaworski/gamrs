@@ -100,12 +100,17 @@ impl FastRemlNewton {
             }
             reml_scale = best.value.abs() + best.rss_per_obs;
         }
+        if step_failed {
+            let step = self.newton_step(&best, &active)?;
+            let gain = -(best.grad.dot(&step) + 0.5 * step.dot(&best.hess.dot(&step)));
+            converged = gain <= tol * reml_scale;
+        }
         Ok(OuterFit {
             theta: rho,
             value: best.value,
             grad_norm: grad.iter().fold(0.0_f64, |m, g| m.max(g.abs())),
             iterations: iter,
-            converged: converged || step_failed,
+            converged,
             stop: if step_failed {
                 StopReason::StepFailed
             } else if converged {

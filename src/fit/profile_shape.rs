@@ -425,39 +425,16 @@ impl ProfileShapeNewton {
             }
 
             if !accepted {
-                // No improving ρ-step. Still run the log-θ profile-Newton
-                // below — mgcv_rust:3206-3245 has similar fall-through
-                // logic that runs the SD fallback / convergence check
-                // even when Newton stalls. For our 1-D log θ axis the
-                // profile block may still find improvement and unstick.
-                let kkt_at_boundary = rho_bounds.as_ref().is_some_and(|bnds| {
-                    let mut any_movement = false;
-                    let mut all_blocked = true;
-                    for (i, &(lo, hi)) in bnds.iter().enumerate() {
-                        if i >= scaled_step_rho.len() {
-                            continue;
-                        }
-                        let si = scaled_step_rho[i];
-                        let eps_at_bound = 1e-12 * (theta[i].abs().max(1.0));
-                        let at_lo = (theta[i] - lo).abs() <= eps_at_bound;
-                        let at_hi = (hi - theta[i]).abs() <= eps_at_bound;
-                        let active_step = si.abs() > 1e-12 * (theta[i].abs().max(1.0));
-                        if active_step {
-                            any_movement = true;
-                            let pushes_out = (at_hi && si > 0.0) || (at_lo && si < 0.0);
-                            if !pushes_out {
-                                all_blocked = false;
-                            }
-                        }
-                    }
-                    any_movement && all_blocked
-                });
+                let blocked =
+                    crate::outer::project_onto_box(&scaled_step_rho, &theta, rho_bounds.as_ref());
+                let converged =
+                    crate::outer::nothing_left_to_gain(&g_rho, &h_rho, &blocked, v, opts.reml_tol);
                 return Ok(OuterFit {
                     theta,
                     value: v,
                     grad_norm,
                     iterations: iter + 1,
-                    converged: kkt_at_boundary || grad_norm < 1e-3 * (v.abs() + 1.0),
+                    converged,
                     stop: if grad_norm < grad_tol_abs {
                         StopReason::Converged
                     } else {

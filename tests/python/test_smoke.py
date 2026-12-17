@@ -1024,7 +1024,7 @@ def test_non_convergence_warns_instead_of_being_silent():
         g._warn_if_not_converged()
     assert len(caught) == 1, "expected exactly one warning"
     msg = str(caught[0].message)
-    assert "did not reach its gradient tolerance" in msg
+    assert "could still fall" in msg
     assert "200 iterations" in msg
     assert issubclass(caught[0].category, UserWarning)
 
