@@ -404,7 +404,7 @@ impl Default for FellnerSchallOpts {
 pub fn fellner_schall_minimize<I, S>(
     inner: &I,
     s_list: &[Array2<f64>],
-    rank_s_list: &[usize],
+    log_det_s: &crate::score::penalty_det::PenaltyLogDet,
     rho0: Array1<f64>,
     phi_fn: impl Fn(&crate::inner::GaussianInnerFit<S>, f64) -> f64,
     value_at: impl Fn(&Array1<f64>, &crate::inner::GaussianInnerFit<S>) -> Result<f64>,
@@ -417,7 +417,6 @@ where
 {
     let m = s_list.len();
     debug_assert_eq!(rho0.len(), m);
-    debug_assert_eq!(rank_s_list.len(), m);
     let log_lo = opts.lambda_bounds.0.ln();
     let log_hi = opts.lambda_bounds.1.ln();
 
@@ -458,18 +457,18 @@ where
         let phi = phi_fn(&fit, edf);
 
         // Compute the FS step per smooth and the max |log change|.
+        let log_det_s = log_det_s.eval(&rho)?;
         let mut max_change = 0.0_f64;
         let mut new_rho = rho.clone();
         let mut g = vec![0.0_f64; m];
         for i in 0..m {
             let s_i = &s_list[i];
             let lambda_i = rho[i].exp().max(1e-20);
-            let rank_i = rank_s_list[i] as f64;
             // β' S_i β
             let s_beta = s_i.dot(&fit.beta);
             let bsb_raw: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
             let bsb = bsb_raw.max(tiny);
-            let num_raw = rank_i / lambda_i - tr[i];
+            let num_raw = log_det_s.grad[i] / lambda_i - tr[i];
             g[i] = 0.5 * lambda_i * (bsb_raw / phi - num_raw);
             let num = num_raw.max(tiny);
             let log_ratio_raw = (phi * num / bsb).ln();

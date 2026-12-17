@@ -48,6 +48,14 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ### Fixed
 
+- **Tensor smooths (`te`) for scaled t, negative binomial, Tweedie and
+  `ocat`, and for every family under `method="efs"`.** A tensor's margins
+  penalise the same coefficients; these paths added the margins' ranks where
+  REML needs the rank of the sum, and smoothed too much. On 600 rows with
+  `te(a, b, k=5)` the t fit had 18.48 effective degrees of freedom against
+  mgcv's 19.64, Tweedie 8.42 against 10.09, and Bernoulli under `efs` 4.00
+  against 7.19. They now match mgcv: edf to 1e-3, the predictor to 1e-4 sd.
+  Gaussian, Poisson and Bernoulli under REML were right and do not move.
 - **`ocat` fits are mgcv's.** Ordered-categorical models had a solver of their
   own that penalised directions mgcv leaves free, counted each penalty's rank
   one short, and kept the gaps between cut points below 20. With two smooths

@@ -178,7 +178,9 @@ where
             sigma2,
             dev_grad_beta: &dev_grad_beta,
         };
-        let h_rho = hess_ift_rho(&ctx);
+        let rho = theta.slice(ndarray::s![..n_terms]).to_owned();
+        let log_det_s = self.log_det_s.eval(&rho)?;
+        let h_rho = hess_ift_rho(&ctx) - 0.5 * log_det_s.hess;
         for i in 0..n_terms {
             for j in 0..n_terms {
                 h[[i, j]] = h_rho[[i, j]];
@@ -654,6 +656,11 @@ where
                 hess[[k, i]] = v;
             }
         }
+
+        let rho = theta.slice(ndarray::s![..n_terms]).to_owned();
+        let log_det_s = self.log_det_s.eval(&rho)?;
+        hess.slice_mut(ndarray::s![..n_terms, ..n_terms])
+            .scaled_add(-0.5, &log_det_s.hess);
 
         // `Dp/(2φ)` with φ = e^τ: `∂²/∂τ² = Dp/(2φ)`, `∂²/∂τ∂x = −∂_x Dp/(2φ)`.
         if let Some(a) = family.loss.log_scale_shape_axis() {

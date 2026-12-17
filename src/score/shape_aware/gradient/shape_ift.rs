@@ -279,7 +279,7 @@ where
             &tr_hinv_s_per_term,
             phi_center,
             newton_tk,
-        );
+        )?;
         let mut g = Array1::<f64>::zeros(n_terms + n_shape);
         for j in 0..n_terms {
             g[j] = rho_grad[j];
@@ -440,7 +440,7 @@ where
             &ctx.tr_hinv_s_per_term,
             phi,
             tk.as_ref(),
-        );
+        )?;
         let mut g = Array1::<f64>::zeros(n_terms + n_shape);
         for j in 0..n_terms {
             g[j] = rho_grad[j];

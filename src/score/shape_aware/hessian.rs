@@ -262,7 +262,7 @@ where
             )
             .unwrap_or(1.0);
         let rho_grad = match &lazy_tk {
-            Some(tk) => self.newton_rho_gradient(tk, &rho_slice, &bsb_per_term, phi),
+            Some(tk) => self.newton_rho_gradient(tk, &rho_slice, &bsb_per_term, phi)?,
             None => {
                 let tr_hinv_s_per_term: Vec<f64> = (self.s_list.iter())
                     .zip(self.penalty_blocks())
@@ -276,7 +276,7 @@ where
                     &tr_hinv_s_per_term,
                     phi,
                     None,
-                )
+                )?
             }
         };
         let mut g_rho = Array1::<f64>::zeros(n_terms);
@@ -344,7 +344,8 @@ where
         };
         let h_rho = {
             let _t = crate::profile::scoped("hess_ift_rho");
-            hess_ift_rho(&ctx)
+            let rho = Array1::from(rho_slice.clone());
+            hess_ift_rho(&ctx) - 0.5 * self.log_det_s.eval(&rho)?.hess
         };
 
         // Capture NoRefresh accepted state — port of mgcv_rust's

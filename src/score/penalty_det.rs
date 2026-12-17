@@ -1,15 +1,16 @@
 //! `log|Σ_j λ_j S_j|₊` and its ρ-derivatives.
 //!
 //! A penalty that shares no coefficient with any other contributes
-//! `rank_j·ρ_j + log|S_j|₊`, linear in ρ. Penalties that overlap — the
-//! margins of one tensor product — do not factor that way: their sum is
-//! decomposed at each ρ, and its rank is that of the sum, not the sum of
+//! `rank_j·ρ_j + log|S_j|₊`, linear in ρ, and so do penalties whose ranges
+//! are orthogonal (`select`'s null-space penalties). Penalties that overlap
+//! — the margins of one tensor product — do not factor that way: their sum
+//! is decomposed at each ρ, and its rank is that of the sum, not the sum of
 //! the ranks.
 
 use ndarray::{Array1, Array2, Axis};
 use ndarray_linalg::{Eigh, UPLO};
 
-use crate::design::penalty_groups;
+use crate::design::{penalty_groups, PreparedDesign};
 use crate::error::{GamrsError, Result};
 
 enum Group {
@@ -39,34 +40,45 @@ pub struct LogDetTerms {
 }
 
 impl PenaltyLogDet {
+    pub fn of(prep: &PreparedDesign) -> Self {
+        Self::new(&prep.s_list, &prep.rank_s_list, &prep.log_pseudo_det_s_list)
+    }
+
     pub fn new(
         s_list: &[Array2<f64>],
         rank_s_list: &[usize],
         log_pseudo_det_s_list: &[f64],
     ) -> Self {
-        let groups = penalty_groups(s_list, rank_s_list)
-            .into_iter()
-            .map(|g| match g.penalties.as_slice() {
-                [j] => Group::Single {
-                    j: *j,
-                    rank: rank_s_list[*j],
-                    log_det: log_pseudo_det_s_list[*j],
-                },
-                _ => Group::Overlap {
-                    blocks: g
-                        .penalties
-                        .iter()
-                        .map(|&j| {
-                            s_list[j]
-                                .select(Axis(0), &g.coefs)
-                                .select(Axis(1), &g.coefs)
-                        })
-                        .collect(),
+        let single = |j: usize| Group::Single {
+            j,
+            rank: rank_s_list[j],
+            log_det: log_pseudo_det_s_list[j],
+        };
+        let mut groups = Vec::new();
+        for g in penalty_groups(s_list, rank_s_list) {
+            if let [j] = g.penalties[..] {
+                groups.push(single(j));
+                continue;
+            }
+            let blocks: Vec<Array2<f64>> = g
+                .penalties
+                .iter()
+                .map(|&j| {
+                    s_list[j]
+                        .select(Axis(0), &g.coefs)
+                        .select(Axis(1), &g.coefs)
+                })
+                .collect();
+            if ranges_orthogonal(&blocks) {
+                groups.extend(g.penalties.iter().map(|&j| single(j)));
+            } else {
+                groups.push(Group::Overlap {
+                    blocks,
                     penalties: g.penalties,
                     rank: g.rank,
-                },
-            })
-            .collect();
+                });
+            }
+        }
         Self {
             groups,
             m: s_list.len(),
@@ -120,4 +132,15 @@ impl PenaltyLogDet {
         }
         Ok(LogDetTerms { value, grad, hess })
     }
+}
+
+/// `S_a S_b = 0` for every pair, to rounding.
+fn ranges_orthogonal(blocks: &[Array2<f64>]) -> bool {
+    let norm = |s: &Array2<f64>| s.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    blocks.iter().enumerate().all(|(a, sa)| {
+        blocks[a + 1..].iter().all(|sb| {
+            let bar = f64::EPSILON.sqrt() * norm(sa) * norm(sb) * sa.nrows() as f64;
+            sa.dot(sb).iter().all(|v| v.abs() <= bar)
+        })
+    })
 }

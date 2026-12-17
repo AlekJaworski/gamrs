@@ -12,6 +12,7 @@ use crate::family::Family;
 use crate::inner::{CholeskySolver, GaussianInnerFit, LinearSolver, PirlsOpts};
 use crate::traits::{CoordsKind, InnerSolver, Link, Loss, ScoreDerivatives, VarianceFn};
 
+use super::super::penalty_det::PenaltyLogDet;
 use super::super::profile::{FixedAtOneProfile, OwnedByLossProfile, Profile};
 use super::builder::{PirlsInnerBuilder, ShapeInnerBuilder};
 
@@ -98,10 +99,8 @@ where
     pub s_blocks: std::sync::OnceLock<Vec<crate::design::PenaltyBlock>>,
     /// "Base" family — cloned per probe, then shape params updated from θ.
     pub family_base: Family<L, K, V>,
-    /// Per-term rank, length `T = s_list.len()`.
-    pub rank_s_list: Vec<usize>,
+    pub log_det_s: PenaltyLogDet,
     pub mp: usize,
-    pub log_pseudo_det_s_list: Vec<f64>,
     pub coords: CoordsKind,
     pub pirls_opts: PirlsOpts,
     pub inner_builder: B,
@@ -354,14 +353,14 @@ where
 
         // Per-term bsb_j = β'S_j β + aggregate via λ_j. dp = D + Σ_j λ_j β'S_jβ.
         let mut bsb_total = 0.0_f64;
-        let mut log_det_lambda_s = 0.0_f64;
+        let Ok(log_det_s) = self.log_det_s.eval(&Array1::from(rho_slice.to_vec())) else {
+            return 1e12;
+        };
         for j in 0..n_terms {
             let s_beta = self.s_list[j].dot(&fit.beta);
             let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
             let lambda_j = rho_slice[j].exp();
             bsb_total += lambda_j * bsb_j;
-            let adj_rank_j = self.rank_s_list[j].max(1) as f64;
-            log_det_lambda_s += adj_rank_j * rho_slice[j] + self.log_pseudo_det_s_list[j];
         }
         let dp = fit.deviance + bsb_total;
         // tr(H⁻¹X'WX) for the Profile signature — unused by both
@@ -425,6 +424,6 @@ where
             phi,
             self.prior_weights.as_ref(),
         );
-        crate::score::reml_score_from_parts(dp, phi, self.mp, log_det_h, log_det_lambda_s, ls_sum)
+        crate::score::reml_score_from_parts(dp, phi, self.mp, log_det_h, log_det_s.value, ls_sum)
     }
 }

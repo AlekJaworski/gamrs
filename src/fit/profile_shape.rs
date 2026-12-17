@@ -34,6 +34,7 @@ use crate::error::Result;
 use crate::family::Family;
 use crate::inner::{GaussianInnerFit, LinearSolver, PirlsOpts};
 use crate::outer::{make_psd, NewtonOpts};
+use crate::score::penalty_det::PenaltyLogDet;
 use crate::score::shape_aware::{ShapeAwareEnvelopeScore, ShapeInnerBuilder};
 use crate::score::FixedAtOneProfile;
 use crate::traits::{CoordsKind, InnerSolver, Link, Loss, OuterFit, ScoreDerivatives, VarianceFn};
@@ -91,8 +92,7 @@ where
             s_list: prep.s_list.clone().into(),
             s_blocks: Default::default(),
             family_base: family_base.clone(),
-            rank_s_list: prep.rank_s_list.clone(),
-            log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
+            log_det_s: PenaltyLogDet::of(&prep),
             mp: prep.mp,
             coords: CoordsKind::Identity,
             pirls_opts,

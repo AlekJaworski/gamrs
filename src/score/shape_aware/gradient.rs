@@ -38,7 +38,7 @@ where
     ///   ∂REML/∂ρ_j = λ_j·β'S_jβ/(2φ)
     ///              + 0.5·λ_j·tr(H⁻¹S_j)                ← Fisher envelope
     ///              + 0.5·Tk·KK'_j                        ← β-chain in log|H|
-    ///              − 0.5·adj_rank_j
+    ///              − 0.5·∂log|λS|₊/∂ρ_j
     /// ```
     ///
     /// `Tk·KK'_j / 2` is there because W = ½·Dmu2(η) depends on β through
@@ -152,18 +152,18 @@ where
         rho_slice: &[f64],
         bsb_per_term: &[f64],
         phi: f64,
-    ) -> Vec<f64> {
-        (0..self.s_list.len())
+    ) -> Result<Vec<f64>> {
+        let log_det_s = self.log_det_s.eval(&Array1::from(rho_slice.to_vec()))?;
+        Ok((0..self.s_list.len())
             .map(|j| {
                 let lambda_j = rho_slice[j].exp();
-                let adj_rank_j = self.rank_s_list[j].max(1) as f64;
                 let tk_j = (&tk.a1 * &tk.eta1_per_term[j] * &tk.lev_uw).sum();
                 lambda_j * bsb_per_term[j] / (2.0 * phi)
                     + 0.5 * lambda_j * tk.tr_a_newton_inv_s_per_term[j]
                     + 0.5 * tk_j
-                    - 0.5 * adj_rank_j
+                    - 0.5 * log_det_s.grad[j]
             })
-            .collect()
+            .collect())
     }
 
     pub(crate) fn compute_rho_envelope_gradient(
@@ -175,7 +175,7 @@ where
         tr_hinv_s_per_term: &[f64],
         phi: f64,
         newton_tk: Option<&crate::inner::TkKKTInputs>,
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>> {
         let n_terms = self.s_list.len();
         let n = fit.n;
 
@@ -207,6 +207,7 @@ where
         if let Some(tk) = newton_tk {
             return self.newton_rho_gradient(tk, rho_slice, bsb_per_term, phi);
         }
+        let log_det_s = self.log_det_s.eval(&Array1::from(rho_slice.to_vec()))?;
         let ift_rows = family
             .loss
             .ift_trace_weight_derivs(
@@ -293,15 +294,14 @@ where
         let mut g = Vec::with_capacity(n_terms);
         for j in 0..n_terms {
             let lambda_j = rho_slice[j].exp();
-            let adj_rank_j = self.rank_s_list[j].max(1) as f64;
             g.push(
                 lambda_j * bsb_per_term[j] / (2.0 * phi)
                     + 0.5 * lambda_j * tr_hinv_s_per_term[j]
                     + 0.5 * tk_kkt_per_term[j]
-                    - 0.5 * adj_rank_j,
+                    - 0.5 * log_det_s.grad[j],
             );
         }
-        g
+        Ok(g)
     }
 
     pub(crate) fn compute_value(&self, theta: &Array1<f64>) -> Result<f64> {
@@ -369,7 +369,7 @@ where
             &tr_hinv_s_per_term,
             phi,
             tk.as_ref(),
-        );
+        )?;
         let mut g = Array1::<f64>::zeros(n_terms + n_shape);
         for j in 0..n_terms {
             g[j] = rho_grad[j];

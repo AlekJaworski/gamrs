@@ -275,6 +275,7 @@ fn scat_criterion_matches_mgcv_on_its_own_sp_ladder() {
     use gamrs::design::{Additive, DesignStrategy, TermSpec};
     use gamrs::family::tdist_identity;
     use gamrs::inner::PirlsOpts;
+    use gamrs::score::penalty_det::PenaltyLogDet;
     use gamrs::score::{FixedAtOneProfile, PirlsInnerBuilder, ShapeAwareEnvelopeScore};
     use gamrs::traits::{CoordsKind, ScoreDerivatives};
 
@@ -304,9 +305,8 @@ fn scat_criterion_matches_mgcv_on_its_own_sp_ladder() {
         s_list: prep.s_list.clone().into(),
         s_blocks: Default::default(),
         family_base: tdist_identity(nu, sigma2),
-        rank_s_list: prep.rank_s_list.clone(),
+        log_det_s: PenaltyLogDet::of(&prep),
         mp: prep.mp,
-        log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
         coords: CoordsKind::Identity,
         pirls_opts: PirlsOpts::default(),
         inner_builder: PirlsInnerBuilder,

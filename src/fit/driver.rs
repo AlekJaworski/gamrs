@@ -14,6 +14,7 @@ use crate::error::Result;
 use crate::family::Family;
 use crate::inner::{CholeskySolver, GaussianInnerFit, LinearSolver, PirlsInner, PirlsOpts};
 use crate::outer::NewtonWithHalving;
+use crate::score::penalty_det::PenaltyLogDet;
 use crate::score::{EnvelopeScore, Profile, ShapeAwareEnvelopeScore, ShapeInnerBuilder};
 use crate::traits::{
     CoordsKind, InnerSolver, Link, Loss, OuterSolver, ScoreDerivatives, VarianceFn,
@@ -293,7 +294,7 @@ where
             let mut fs = crate::outer::fellner_schall_minimize(
                 &score.inner,
                 &score.s_list,
-                &score.rank_s_list,
+                &score.log_det_s,
                 Array1::zeros(n_terms),
                 |fit, edf| match score.loss.fixed_dispersion() {
                     Some(phi) => phi,
@@ -474,8 +475,7 @@ where
         s_list: prep.s_list.clone().into(),
         s_blocks: Default::default(),
         family_base,
-        rank_s_list: prep.rank_s_list.clone(),
-        log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
+        log_det_s: PenaltyLogDet::of(&prep),
         mp: prep.mp,
         coords: CoordsKind::Identity,
         pirls_opts,

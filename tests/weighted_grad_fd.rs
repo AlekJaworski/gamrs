@@ -10,6 +10,7 @@ use gamrs::family::{
     InverseGaussian,
 };
 use gamrs::inner::{CholeskySolver, PirlsInner, PirlsOpts};
+use gamrs::score::penalty_det::PenaltyLogDet;
 use gamrs::score::{
     EnvelopeScore, FixedAtOneProfile, MgcvTwoSigmaProfile, OwnedByLossProfile, PirlsInnerBuilder,
     ShapeAwareEnvelopeScore,
@@ -177,9 +178,8 @@ fn weighted_negbin_grad_matches_fd() {
         s_list: d.prep.s_list.clone().into(),
         s_blocks: Default::default(),
         family_base: negbin_log(3.0),
-        rank_s_list: d.prep.rank_s_list.clone(),
+        log_det_s: PenaltyLogDet::of(&d.prep),
         mp: d.prep.mp,
-        log_pseudo_det_s_list: d.prep.log_pseudo_det_s_list.clone(),
         coords: CoordsKind::Identity,
         pirls_opts: tight_opts(),
         inner_builder: PirlsInnerBuilder,
@@ -217,9 +217,8 @@ fn weighted_tweedie_grad_matches_fd() {
         s_list: d.prep.s_list.clone().into(),
         s_blocks: Default::default(),
         family_base: tweedie_log(1.5, 1.0),
-        rank_s_list: d.prep.rank_s_list.clone(),
+        log_det_s: PenaltyLogDet::of(&d.prep),
         mp: d.prep.mp,
-        log_pseudo_det_s_list: d.prep.log_pseudo_det_s_list.clone(),
         coords: CoordsKind::Identity,
         pirls_opts: tight_opts(),
         inner_builder: PirlsInnerBuilder,
@@ -255,9 +254,8 @@ fn weighted_scat_grad_matches_fd() {
         s_list: d.prep.s_list.clone().into(),
         s_blocks: Default::default(),
         family_base: tdist_identity(5.0, 0.1),
-        rank_s_list: d.prep.rank_s_list.clone(),
+        log_det_s: PenaltyLogDet::of(&d.prep),
         mp: d.prep.mp,
-        log_pseudo_det_s_list: d.prep.log_pseudo_det_s_list.clone(),
         coords: CoordsKind::Identity,
         pirls_opts: tight_opts(),
         inner_builder: PirlsInnerBuilder,

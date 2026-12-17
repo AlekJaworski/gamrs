@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::Bound;
 
 use crate::input::check_response;
+use crate::score::penalty_det::PenaltyLogDet;
 
 use super::map_err;
 
@@ -83,15 +84,16 @@ pub(super) fn tweedie<'py>(
     // for Tweedie/OwnedByLossProfile. Apply the family's mgcv-style
     let mut bsb_total = 0.0_f64;
     let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
+    let log_det_lambda_s = PenaltyLogDet::of(&prep)
+        .eval(&rho_slice)
+        .map_err(map_err)?
+        .value;
     for j in 0..n_terms {
         let s_beta = prep.s_list[j].dot(&fit.beta);
         let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
         bsb_per_term.push(bsb_j);
         let lambda_j = rho_slice[j].exp();
         bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = prep.rank_s_list[j].max(1) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
     }
     let dp = fit.deviance + bsb_total;
     let log_det_h = fit.log_det_a();
@@ -202,15 +204,16 @@ pub(super) fn scat<'py>(
     // for TDist/FixedAtOneProfile. Apply the family's mgcv-style
     let mut bsb_total = 0.0_f64;
     let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
+    let log_det_lambda_s = PenaltyLogDet::of(&prep)
+        .eval(&rho_slice)
+        .map_err(map_err)?
+        .value;
     for j in 0..n_terms {
         let s_beta = prep.s_list[j].dot(&fit.beta);
         let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
         bsb_per_term.push(bsb_j);
         let lambda_j = rho_slice[j].exp();
         bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = prep.rank_s_list[j].max(1) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
     }
     let dp = fit.deviance + bsb_total;
     // Same `log|H|` precedence as `ShapeAwareEnvelopeScore` — this
@@ -270,8 +273,7 @@ pub(super) fn scat<'py>(
             s_list: prep.s_list.clone().into(),
             s_blocks: Default::default(),
             family_base: tdist_identity(5.0, 1.0),
-            rank_s_list: prep.rank_s_list.clone(),
-            log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
+            log_det_s: PenaltyLogDet::of(&prep),
             mp: prep.mp,
             coords: CoordsKind::Identity,
             pirls_opts: PirlsOpts {
@@ -385,15 +387,16 @@ pub(super) fn negbin<'py>(
     // Score decomposition — mirrors `score/shape_aware.rs::score_value`
     let mut bsb_total = 0.0_f64;
     let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
+    let log_det_lambda_s = PenaltyLogDet::of(&prep)
+        .eval(&rho_slice)
+        .map_err(map_err)?
+        .value;
     for j in 0..n_terms {
         let s_beta = prep.s_list[j].dot(&fit.beta);
         let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
         bsb_per_term.push(bsb_j);
         let lambda_j = rho_slice[j].exp();
         bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = prep.rank_s_list[j].max(1) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
     }
     let dp = fit.deviance + bsb_total;
     // log|H| — `fit.log_det_a()` returns the Fisher-W A's log|det|
