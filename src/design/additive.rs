@@ -358,123 +358,13 @@ impl Additive {
             Vec::with_capacity(self.terms.len());
 
         for t in &self.terms {
-            let mut term_constraints = None;
-            match *t {
-                TermSpec::Cr { col, k, pc, by } => {
-                    let fit = CrPredictor::fit_centred(x, col, k, pc, by, centring)?;
-                    per_term_dim.push(fit.centred.ncols());
-                    per_term_centred.push(fit.centred);
-                    per_term_s_smooth.push(vec![fit.s_smooth]);
-                    let pred = Predictor::Cr(CrPredictor {
-                        knots: fit.knots,
-                        centring: fit.centring,
-                        mgcv: fit.mgcv,
-                    });
-                    per_term_predictor.push(ByPredictor::wrap(pred, col, by));
-                    cols_used.push(t.cols());
-                }
-                TermSpec::CrStable { col, k, pc, by } => {
-                    let fit = CrStablePredictor::fit_rotated(x, col, k, pc, by)?;
-                    per_term_dim.push(fit.rotated.ncols());
-                    per_term_centred.push(fit.rotated);
-                    per_term_s_smooth.push(vec![fit.s_smooth]);
-                    let pred = Predictor::CrStable(CrStablePredictor {
-                        knots: fit.knots,
-                        centring: fit.centring,
-                        reparam_v: fit.reparam_v,
-                    });
-                    per_term_predictor.push(ByPredictor::wrap(pred, col, by));
-                    cols_used.push(t.cols());
-                }
-                TermSpec::Re { col, by } => {
-                    let fit = RePredictor::fit_raw(x, col, by)?;
-                    let n_levels = fit.levels.len();
-                    per_term_dim.push(n_levels);
-                    per_term_centred.push(fit.raw);
-                    // Identity penalty on the RE levels.
-                    let mut s_re = Array2::<f64>::zeros((n_levels, n_levels));
-                    for j in 0..n_levels {
-                        s_re[[j, j]] = 1.0;
-                    }
-                    per_term_s_smooth.push(vec![s_re]);
-                    let pred = Predictor::Re(RePredictor { levels: fit.levels });
-                    per_term_predictor.push(ByPredictor::wrap(pred, col, by));
-                    cols_used.push(t.cols());
-                }
-                TermSpec::Tensor {
-                    col_a,
-                    col_b,
-                    k_a,
-                    k_b,
-                    bs_a,
-                    bs_b,
-                    by,
-                } => {
-                    let fit = TensorTermFit::build(x, col_a, col_b, k_a, k_b, bs_a, bs_b, by)?;
-                    term_constraints = fit.constraints;
-                    per_term_dim.push(fit.design.ncols());
-                    per_term_centred.push(fit.design);
-                    per_term_s_smooth.push(fit.s_list_term);
-                    let pred = Predictor::Tensor(fit.predictor);
-                    per_term_predictor.push(ByPredictor::wrap(pred, col_a, by));
-                    cols_used.push(t.cols());
-                }
-                TermSpec::TeMulti { .. } | TermSpec::Ti { .. } => {
-                    let (cols, k, bs, interaction) = match t {
-                        TermSpec::TeMulti { cols, k, bs } => {
-                            (cols.clone(), k.clone(), bs.clone(), false)
-                        }
-                        TermSpec::Ti { cols, k, bs } => (cols.clone(), k.clone(), bs.clone(), true),
-                        _ => unreachable!(),
-                    };
-                    let fit = if interaction {
-                        super::tensor::TensorMultiTermFit::build_ti(x, &cols, &k, &bs)?
-                    } else {
-                        super::tensor::TensorMultiTermFit::build_te(x, &cols, &k, &bs)?
-                    };
-                    per_term_dim.push(fit.design.ncols());
-                    per_term_centred.push(fit.design);
-                    per_term_s_smooth.push(fit.s_list_term);
-                    per_term_predictor.push(Predictor::TensorMulti(fit.predictor));
-                    cols_used.push(cols);
-                }
-                TermSpec::Tps { ref cols, k } => {
-                    let fit = super::tps::ThinPlateTermFit::build(x, cols, k, centring)?;
-                    per_term_dim.push(fit.design.ncols());
-                    per_term_centred.push(fit.design);
-                    per_term_s_smooth.push(vec![fit.s_smooth]);
-                    per_term_predictor.push(Predictor::ThinPlate(fit.predictor));
-                    cols_used.push(cols.clone());
-                }
-                TermSpec::Sc { col, k, shape } => {
-                    let fit = ScPredictor::fit_centred(x, col, k, shape)?;
-                    per_term_dim.push(fit.centred.ncols());
-                    per_term_centred.push(fit.centred);
-                    per_term_s_smooth.push(vec![fit.s_smooth]);
-                    per_term_predictor.push(Predictor::Sc(fit.predictor));
-                    cols_used.push(vec![col]);
-                    term_constraints = Some(fit.constraints);
-                }
-                TermSpec::Parametric { col } => {
-                    // Raw single column; no centring (would absorb effect
-                    // into intercept and destroy the slope interpretation).
-                    let raw = x.column(col).to_owned();
-                    let mut design = Array2::<f64>::zeros((n, 1));
-                    for i in 0..n {
-                        design[[i, 0]] = raw[i];
-                    }
-                    per_term_dim.push(1);
-                    per_term_centred.push(design);
-                    // Empty penalty list — the coefficient is unpenalised;
-                    // no smoothing parameter to optimise.
-                    per_term_s_smooth.push(Vec::new());
-                    per_term_predictor.push(Predictor::Parametric(
-                        super::parametric::ParametricPredictor { col: 0 },
-                    ));
-                    cols_used.push(vec![col]);
-                }
-            }
-            per_term_constraints.push(term_constraints);
+            let b = build_term(t, x, centring)?;
+            per_term_dim.push(b.dim);
+            per_term_centred.push(b.centred);
+            per_term_s_smooth.push(b.penalties);
+            per_term_predictor.push(b.predictor);
+            cols_used.push(b.cols);
+            per_term_constraints.push(b.constraints);
         }
 
         // Second pass: assemble combined design `[1 | C_1 | C_2 | …]`.
@@ -542,6 +432,144 @@ impl Additive {
             constraints,
         })
     }
+}
+
+/// One term's design block, in its own coefficients, and everything the
+/// combined design keeps about it.
+struct TermBuild {
+    dim: usize,
+    centred: Array2<f64>,
+    /// One penalty per smoothing parameter of the term.
+    penalties: Vec<Array2<f64>>,
+    predictor: Predictor,
+    cols: Vec<usize>,
+    /// Shape rows (sc terms only).
+    constraints: Option<TermConstraints>,
+}
+
+fn build_term(t: &TermSpec, x: ArrayView2<f64>, centring: Centring) -> Result<TermBuild> {
+    let n = x.nrows();
+    let mut term_constraints = None;
+    let (dim, centred, penalties, predictor, term_cols);
+    match *t {
+        TermSpec::Cr { col, k, pc, by } => {
+            let fit = CrPredictor::fit_centred(x, col, k, pc, by, centring)?;
+            dim = fit.centred.ncols();
+            centred = fit.centred;
+            penalties = vec![fit.s_smooth];
+            let pred = Predictor::Cr(CrPredictor {
+                knots: fit.knots,
+                centring: fit.centring,
+                mgcv: fit.mgcv,
+            });
+            predictor = ByPredictor::wrap(pred, col, by);
+            term_cols = t.cols();
+        }
+        TermSpec::CrStable { col, k, pc, by } => {
+            let fit = CrStablePredictor::fit_rotated(x, col, k, pc, by)?;
+            dim = fit.rotated.ncols();
+            centred = fit.rotated;
+            penalties = vec![fit.s_smooth];
+            let pred = Predictor::CrStable(CrStablePredictor {
+                knots: fit.knots,
+                centring: fit.centring,
+                reparam_v: fit.reparam_v,
+            });
+            predictor = ByPredictor::wrap(pred, col, by);
+            term_cols = t.cols();
+        }
+        TermSpec::Re { col, by } => {
+            let fit = RePredictor::fit_raw(x, col, by)?;
+            let n_levels = fit.levels.len();
+            dim = n_levels;
+            centred = fit.raw;
+            // Identity penalty on the RE levels.
+            let mut s_re = Array2::<f64>::zeros((n_levels, n_levels));
+            for j in 0..n_levels {
+                s_re[[j, j]] = 1.0;
+            }
+            penalties = vec![s_re];
+            let pred = Predictor::Re(RePredictor { levels: fit.levels });
+            predictor = ByPredictor::wrap(pred, col, by);
+            term_cols = t.cols();
+        }
+        TermSpec::Tensor {
+            col_a,
+            col_b,
+            k_a,
+            k_b,
+            bs_a,
+            bs_b,
+            by,
+        } => {
+            let fit = TensorTermFit::build(x, col_a, col_b, k_a, k_b, bs_a, bs_b, by)?;
+            term_constraints = fit.constraints;
+            dim = fit.design.ncols();
+            centred = fit.design;
+            penalties = fit.s_list_term;
+            let pred = Predictor::Tensor(fit.predictor);
+            predictor = ByPredictor::wrap(pred, col_a, by);
+            term_cols = t.cols();
+        }
+        TermSpec::TeMulti { .. } | TermSpec::Ti { .. } => {
+            let (cols, k, bs, interaction) = match t {
+                TermSpec::TeMulti { cols, k, bs } => (cols.clone(), k.clone(), bs.clone(), false),
+                TermSpec::Ti { cols, k, bs } => (cols.clone(), k.clone(), bs.clone(), true),
+                _ => unreachable!(),
+            };
+            let fit = if interaction {
+                super::tensor::TensorMultiTermFit::build_ti(x, &cols, &k, &bs)?
+            } else {
+                super::tensor::TensorMultiTermFit::build_te(x, &cols, &k, &bs)?
+            };
+            dim = fit.design.ncols();
+            centred = fit.design;
+            penalties = fit.s_list_term;
+            predictor = Predictor::TensorMulti(fit.predictor);
+            term_cols = cols;
+        }
+        TermSpec::Tps { ref cols, k } => {
+            let fit = super::tps::ThinPlateTermFit::build(x, cols, k, centring)?;
+            dim = fit.design.ncols();
+            centred = fit.design;
+            penalties = vec![fit.s_smooth];
+            predictor = Predictor::ThinPlate(fit.predictor);
+            term_cols = cols.clone();
+        }
+        TermSpec::Sc { col, k, shape } => {
+            let fit = ScPredictor::fit_centred(x, col, k, shape)?;
+            dim = fit.centred.ncols();
+            centred = fit.centred;
+            penalties = vec![fit.s_smooth];
+            predictor = Predictor::Sc(fit.predictor);
+            term_cols = vec![col];
+            term_constraints = Some(fit.constraints);
+        }
+        TermSpec::Parametric { col } => {
+            // Raw single column; no centring (would absorb effect
+            // into intercept and destroy the slope interpretation).
+            let raw = x.column(col).to_owned();
+            let mut design = Array2::<f64>::zeros((n, 1));
+            for i in 0..n {
+                design[[i, 0]] = raw[i];
+            }
+            dim = 1;
+            centred = design;
+            // Empty penalty list — the coefficient is unpenalised;
+            // no smoothing parameter to optimise.
+            penalties = Vec::new();
+            predictor = Predictor::Parametric(super::parametric::ParametricPredictor { col: 0 });
+            term_cols = vec![col];
+        }
+    }
+    Ok(TermBuild {
+        dim,
+        centred,
+        penalties,
+        predictor,
+        cols: term_cols,
+        constraints: term_constraints,
+    })
 }
 
 /// Stack every term's shape rows into `(m, p)` rows over the full
