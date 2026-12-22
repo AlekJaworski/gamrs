@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-22
+
 ### Added
 
 - **Fits say why their smoothing-parameter search stopped.** `stop_reason_`
