@@ -7,6 +7,19 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Changed
+
+- **Scaled-t fits under `REML` are faster again.** CPU cycles against 0.25.0
+  on 6,000 rows: about 20% fewer for an 11-term fit, 35% fewer for
+  one-smooth fits. The cross-products run in cache-sized blocks, and over the
+  distinct rows when a covariate repeats its values. On 184 scaled-t fits of
+  real data the gap to mgcv's own fits is the same as 0.25.0's. No other family or method changes.
+
+### Fixed
+
+- **`reml_value_` of prior-weighted scaled-t fits under `REML`.** It was off
+  by `(Σw − n)·log sd(y)`. The fits were right.
+
 ## [0.25.0] — 2026-12-22
 
 ### Added

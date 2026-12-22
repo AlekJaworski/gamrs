@@ -61,3 +61,20 @@ def test_reml_includes_the_terms_only_the_data_decide(method):
             family=family[case["family"]], terms=[gamrs.CrTerm(0, k=10)], method=method
         ).fit(x, np.asarray(case["y"], float), sample_weight=np.asarray(case["weights"], float))
         assert abs(fitted.reml_value_ - case["reml"]) < stopping, case["name"]
+
+
+@pytest.mark.parametrize("case", ["few", "many"])
+def test_weighted_scat_reml(case):
+    """From ``scripts/r/gen_scat_weighted_reml_fixture.R``. ``few`` has 12
+    distinct x, so its products run over the distinct rows. edf is left out:
+    mgcv's ``scat`` drops the prior weights from ``EDmu2``, gamrs keeps them."""
+    fx = load_fixture("scat_weighted_reml")
+    c = fx["cases"][case]
+    x = np.asarray(c["x"], float)[:, None]
+    fitted = gamrs.Gam(family="scat", terms=[gamrs.CrTerm(0, k=9)], method="REML").fit(
+        x, np.asarray(c["y"], float), sample_weight=np.asarray(fx["weights"], float)
+    )
+    mu = np.asarray(c["fitted"])
+    gap = np.max(np.abs(fitted.predict(x) - mu)) / np.std(mu)
+    assert gap < 1e-5
+    assert abs(fitted.reml_value_ - c["reml"]) < 1e-5
