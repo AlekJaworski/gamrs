@@ -85,8 +85,37 @@ pub trait BamFamily {
     }
     /// `dev.resids` for one row, prior weight included.
     fn dev_resid(&self, y: f64, mu: f64, w: f64, theta: &[f64]) -> f64;
+    /// `Σ dev_resid` over the rows.
+    fn dev_sum(
+        &self,
+        y: ArrayView1<f64>,
+        mu: ArrayView1<f64>,
+        w: ArrayView1<f64>,
+        theta: &[f64],
+    ) -> f64 {
+        (0..y.len())
+            .map(|i| self.dev_resid(y[i], mu[i], w[i], theta))
+            .sum()
+    }
     /// Working response and weight `(z, w)` for one row; `w = 0` drops it.
     fn working(&self, y: f64, eta: f64, mu: f64, w: f64, theta: &[f64]) -> (f64, f64);
+    /// `working` for every row into `(z, wz)`; returns `Σ dev_resid`.
+    #[allow(clippy::too_many_arguments)]
+    fn working_rows(
+        &self,
+        y: ArrayView1<f64>,
+        eta: &Array1<f64>,
+        mu: &Array1<f64>,
+        w: &Array1<f64>,
+        theta: &[f64],
+        z: &mut Array1<f64>,
+        wz: &mut Array1<f64>,
+    ) -> f64 {
+        for i in 0..y.len() {
+            (z[i], wz[i]) = self.working(y[i], eta[i], mu[i], w[i], theta);
+        }
+        self.dev_sum(y, mu.view(), w.view(), theta)
+    }
     fn theta_lik(
         &self,
         _y: ArrayView1<f64>,
@@ -445,6 +474,42 @@ impl BamFamily for Family<TDist, IdentityLink, TVariance> {
         let sig = theta[1].exp();
         w * (nu + 1.0) * ((((y - mu) / sig).powi(2)) / nu).ln_1p()
     }
+    fn dev_sum(
+        &self,
+        y: ArrayView1<f64>,
+        mu: ArrayView1<f64>,
+        w: ArrayView1<f64>,
+        theta: &[f64],
+    ) -> f64 {
+        let nu = theta[0].exp() + TDIST_MIN_DF;
+        let sig = theta[1].exp();
+        (0..y.len())
+            .map(|i| w[i] * (nu + 1.0) * (((y[i] - mu[i]) / sig).powi(2) / nu).ln_1p())
+            .sum()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn working_rows(
+        &self,
+        y: ArrayView1<f64>,
+        _eta: &Array1<f64>,
+        mu: &Array1<f64>,
+        w: &Array1<f64>,
+        theta: &[f64],
+        z: &mut Array1<f64>,
+        wz: &mut Array1<f64>,
+    ) -> f64 {
+        let nu = theta[0].exp() + TDIST_MIN_DF;
+        let sig = theta[1].exp();
+        let edmu2 = 2.0 * (nu + 1.0) / (sig * sig) / (nu + 3.0);
+        for i in 0..y.len() {
+            let ym = y[i] - mu[i];
+            let a = 1.0 + (ym / sig).powi(2) / nu;
+            let dmu = -2.0 * w[i] * (nu + 1.0) * ym / (nu * sig * sig * a);
+            z[i] = mu[i] - dmu / edmu2;
+        }
+        wz.fill(0.5 * edmu2);
+        self.dev_sum(y, mu.view(), w.view(), theta)
+    }
     fn working(&self, y: f64, _eta: f64, mu: f64, w: f64, theta: &[f64]) -> (f64, f64) {
         // mgcv's EDmu2 carries no prior weight while Dmu does, so the weight
         // scales the pseudo-data, not the working weight.
@@ -476,7 +541,9 @@ impl BamFamily for Family<TDist, IdentityLink, TVariance> {
         for i in 0..y.len() {
             let wi = w[i];
             let ym = y[i] - mu[i];
-            let a = 1.0 + (ym / sig).powi(2) / nu;
+            let t = (ym / sig).powi(2) / nu;
+            let a = 1.0 + t;
+            let ln_a = t.ln_1p();
             let sig2a = sig * sig * a;
             let nusig2a = nu * sig2a;
             let f = nu1 * ym / nusig2a;
@@ -485,11 +552,11 @@ impl BamFamily for Family<TDist, IdentityLink, TVariance> {
             let f1ym = f1 * ym;
             let fymf1 = fym * f1;
             let ymsig2a = ym / sig2a;
-            dev += wi * nu1 * ((ym / sig).powi(2) / nu).ln_1p();
-            dth[0] += wi * nu2 * (a.ln() - fym / nu);
+            dev += wi * nu1 * ln_a;
+            dth[0] += wi * nu2 * (ln_a - fym / nu);
             dth[1] += -2.0 * wi * fym;
             dth2[0] += wi
-                * (nu2 * a.ln()
+                * (nu2 * ln_a
                     + nu2nu
                         * ym
                         * ym

@@ -563,11 +563,9 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
     }
 
     fn compute_deviance(&self, mu: &Array1<f64>, prior_w: &Array1<f64>) -> f64 {
-        let mut s = 0.0;
-        for i in 0..self.y.len() {
-            s += prior_w[i] * self.family.loss.deviance_per_obs(self.y[i], mu[i]);
-        }
-        s
+        self.family
+            .loss
+            .deviance_sum(self.y.view(), mu.view(), prior_w.view())
     }
 
     /// Generic (η, μ)-validity check — gamrs's link-/family-agnostic analogue
@@ -576,23 +574,13 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
     ///   - η: every entry finite (catches `link(μ)`-divergence; mgcv's
     ///     `binomial()$valideta` for instance accepts any finite η).
     ///   - μ: every entry finite (catches `inverse_link` blowing up).
-    ///   - deviance per obs is finite for every (y_i, μ_i) — this is the
-    ///     family's own validity statement: Bernoulli's μ ∈ (0, 1) and
-    ///     Poisson/Gamma/IG's μ > 0 each emit non-finite deviance outside
-    ///     their support (because `log(0)` / division by zero / negative
-    ///     log argument). Using the Loss as the validity oracle keeps the
-    ///     halving generic over all `Loss + Link + VarianceFn` triples.
+    ///
+    /// A μ outside the family's support (Bernoulli's (0, 1), Poisson's μ > 0)
+    /// gives that row a non-finite deviance, hence a non-finite sum, which
+    /// `halve_until_valid` rejects before it asks here.
     fn eta_mu_valid(&self, eta: &Array1<f64>, mu: &Array1<f64>) -> bool {
         for i in 0..eta.len() {
             if !eta[i].is_finite() || !mu[i].is_finite() {
-                return false;
-            }
-            if !self
-                .family
-                .loss
-                .deviance_per_obs(self.y[i], mu[i])
-                .is_finite()
-            {
                 return false;
             }
         }

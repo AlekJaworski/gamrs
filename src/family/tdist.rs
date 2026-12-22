@@ -58,6 +58,44 @@ impl Loss for TDist {
         (self.nu + 1.0) * (1.0 + r * r / (self.nu * self.sigma2)).ln()
     }
 
+    /// Unweighted rows share one `ln` per eight: `Σ ln aᵢ = ln Π aᵢ`.
+    fn deviance_sum(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        mu: ndarray::ArrayView1<f64>,
+        prior_w: ndarray::ArrayView1<f64>,
+    ) -> f64 {
+        let per_row = |y: &[f64], mu: &[f64], w: &[f64]| -> f64 {
+            (0..y.len())
+                .map(|i| w[i] * self.deviance_per_obs(y[i], mu[i]))
+                .sum()
+        };
+        let (Some(y), Some(mu), Some(w)) = (y.as_slice(), mu.as_slice(), prior_w.as_slice()) else {
+            return (0..y.len())
+                .map(|i| prior_w[i] * self.deviance_per_obs(y[i], mu[i]))
+                .sum();
+        };
+        if w.iter().any(|&v| v != 1.0) {
+            return per_row(y, mu, w);
+        }
+        let q = 1.0 / (self.nu * self.sigma2);
+        let mut logs = 0.0;
+        let mut rows = 0.0;
+        for ((y, mu), w) in y.chunks(8).zip(mu.chunks(8)).zip(w.chunks(8)) {
+            let mut prod = 1.0;
+            for (y, mu) in y.iter().zip(mu) {
+                let r = y - mu;
+                prod *= 1.0 + r * r * q;
+            }
+            if prod.is_finite() {
+                logs += prod.ln();
+            } else {
+                rows += per_row(y, mu, w);
+            }
+        }
+        (self.nu + 1.0) * logs + rows
+    }
+
     /// Saturated log-lik per observation: `log Γ((ν+1)/2) - log Γ(ν/2)
     /// - 0.5 log(π·ν·σ²)` — independent of y (scat is location-scale, so
     /// the saturated density is constant in the response). The `_scale`

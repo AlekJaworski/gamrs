@@ -62,6 +62,20 @@ pub fn shape_pair_index(i: usize, j: usize, n_theta: usize) -> usize {
 /// `saturated_log_lik`.
 pub trait Loss {
     fn deviance_per_obs(&self, y: f64, mu: f64) -> f64;
+
+    /// `Σ prior_w · D(y, μ)`; non-finite whenever any row's deviance is.
+    fn deviance_sum(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        mu: ndarray::ArrayView1<f64>,
+        prior_w: ndarray::ArrayView1<f64>,
+    ) -> f64 {
+        let mut s = 0.0;
+        for i in 0..y.len() {
+            s += prior_w[i] * self.deviance_per_obs(y[i], mu[i]);
+        }
+        s
+    }
     /// Saturated log-likelihood — required for REML/LAML criterion.
     ///
     /// `scale` is the dispersion σ² at the current outer probe (the σ²

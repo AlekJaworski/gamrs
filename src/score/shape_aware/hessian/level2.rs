@@ -1,11 +1,11 @@
-//! One entry of the Level-2 IFT Hessian, from pieces built once per Hessian.
+//! The Level-2 IFT Hessian's entries, from pieces built once per Hessian.
 
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, Axis};
 
 use crate::inner::split::SplitDesign;
 use crate::traits::shape_pair_index;
 
-/// What each entry of the Level-2 Hessian reads, built once per Hessian.
+/// What the Level-2 Hessian's entries read, built once per Hessian.
 pub(super) struct Level2Parts<'a> {
     pub(super) xs: SplitDesign<'a>,
     pub(super) a_inv: &'a Array2<f64>,
@@ -28,203 +28,99 @@ pub(super) struct Level2Parts<'a> {
     pub(super) phi: f64,
     pub(super) n_terms: usize,
     pub(super) n_shape: usize,
-    pub(super) p: usize,
 }
 
 impl Level2Parts<'_> {
-    pub(super) fn entry(&self, i: usize, k: usize) -> f64 {
+    /// The Hessian over `[ρ; θ_shape]`, before the `log|λS|` and scale terms.
+    ///
+    /// With `b2[i,k] = ½·A⁻¹·rhs[i,k]` (∂²β̂) and `η2 = X·b2`, an entry is
+    /// `(d2 + p2)/(2φ) − ls2 + ½·ldet2`, mgcv's `gdi2`. Each piece that holds
+    /// `b2` is linear in it, so the solve is applied once to the coefficient
+    /// of `b2` instead of once per entry: `u·b2 = ½·(A⁻¹u)·rhs`. What is left
+    /// over the rows is one weighted `η1'η1`.
+    pub(super) fn hessian(&self) -> Array2<f64> {
         let Level2Parts {
-            xs,
-            a_inv,
-            beta,
-            lambda,
             lv1,
             lv2,
-            dmu_arr,
-            dmu2_arr,
+            lambda,
             b1,
             eta1,
-            s_beta_total,
-            ai_a1,
-            ai_a1_t,
             s_b1,
             s_beta,
             h,
-            tr_ainv_s,
-            ls2_full,
             ..
         } = self;
-        let (phi, n_terms, n_shape, p) = (self.phi, self.n_terms, self.n_shape, self.p);
-        let dmu3 = &lv1.dmu3;
-        // ── Build RHS for b2[i,k] solve ──────────────────────
-        // mgcv: rhs_w starts as -det3 · η1[i] · η1[k] (n-vector).
-        // Then μ-cross-θ corrections: -Dmuth[k]·η1[i] (if k shape)
-        // and -Dmuth[i]·η1[k] (if i shape).
-        //
-        // **Broadcast-expression form** instead of indexed for-loops.
-        // ndarray's `&a * &b * &c` compiles to SIMD-friendly
-        // element-wise iteration without bounds-check overhead per
-        // step. The mgcv_rust port uses this exact pattern at
-        // `nn_exploring/src/reml/mod.rs:1443`.
-        let eta1_i = eta1.column(i);
-        let eta1_k = eta1.column(k);
-        // dmu3 is `&Array1<f64>`; -& doesn't apply to a reference,
-        // so use `-1.0 * &dmu3` to negate inline.
-        let mut rhs_w: Array1<f64> = (-1.0 * dmu3) * eta1_i * eta1_k;
-        if k >= n_terms {
-            let kk = k - n_terms;
-            let dmuth_k = lv1.dmu2th.column(kk);
-            rhs_w = rhs_w - &dmuth_k * &eta1_i;
-        }
-        if i >= n_terms {
-            let ii = i - n_terms;
-            let dmuth_i = lv1.dmu2th.column(ii);
-            rhs_w = rhs_w - &dmuth_i * &eta1_k;
-        }
-        // rhs (length p) = X' · rhs_w
-        let mut rhs: Array1<f64> = xs.t_dot_vec(rhs_w.view());
-        // Penalty contributions to RHS:
-        //   if k is ρ: -2 λ_k · S_k · b1[i]
-        //   if i is ρ: -2 λ_i · S_i · b1[k]
-        //   if i == k AND ρ: extra -2 λ_i · S_i · β
-        if k < n_terms {
-            let s_k_b1_i = s_b1[k].column(i);
-            let lam = lambda[k];
-            for r in 0..p {
-                rhs[r] -= 2.0 * lam * s_k_b1_i[r];
-            }
-        }
-        if i < n_terms {
-            let s_i_b1_k = s_b1[i].column(k);
-            let lam = lambda[i];
-            for r in 0..p {
-                rhs[r] -= 2.0 * lam * s_i_b1_k[r];
-            }
-        }
-        if i == k && i < n_terms {
-            // mgcv `tdist_gdi2_native:1467-1469`: extra -2λ_i·S_i·β
-            // for the diagonal ρ entry (catches the second λ in
-            // ρ_i's RHS — `2·λ_i·S_i·β` total counted twice via b1[i]
-            // already gives one; the diagonal needs one more).
-            let s_i_beta = &s_beta[i];
-            let lam = lambda[i];
-            for r in 0..p {
-                rhs[r] -= 2.0 * lam * s_i_beta[r];
-            }
-        }
-        // Level-2 shape×shape cross term: -X' · Dmu_th2[pair]
-        if i >= n_terms && k >= n_terms {
-            let ii = i - n_terms;
-            let kk = k - n_terms;
-            let pair = shape_pair_index(ii.min(kk), ii.max(kk), n_shape);
-            let dmu_th2_p: Array1<f64> = lv2.dmu_th2.column(pair).to_owned();
-            let xt_v: Array1<f64> = xs.t_dot_vec(dmu_th2_p.view());
-            for r in 0..p {
-                rhs[r] -= xt_v[r];
-            }
-        }
-        // b2[i,k] = 0.5 · A_inv · rhs
-        let b2_ik: Array1<f64> = a_inv.dot(&rhs);
-        let b2_ik: Array1<f64> = &b2_ik * 0.5;
-        // η2[i,k] = X · b2[i,k]
-        let eta2_ik: Array1<f64> = xs.dot_vec(b2_ik.view());
+        let (n_terms, n_shape) = (self.n_terms, self.n_shape);
+        let (n, ntot) = eta1.dim();
+        let half_phi = 1.0 / (2.0 * self.phi);
 
-        // ── d2[i,k]: second deriv of D ────────────────────────
-        // Broadcast-expr form — see rhs_w build comment above for
-        // why this beats indexed for-loops.
-        let mut d2_ik = (dmu2_arr * &eta1_i * eta1_k).sum() + (dmu_arr * &eta2_ik).sum();
-        if i >= n_terms && k >= n_terms {
-            let ii = i - n_terms;
-            let kk = k - n_terms;
-            let pair = shape_pair_index(ii.min(kk), ii.max(kk), n_shape);
-            d2_ik += lv2.dth2.column(pair).sum();
-        }
-        if i >= n_terms {
-            let ii = i - n_terms;
-            d2_ik += (&lv1.dmuth.column(ii) * &eta1_k).sum();
-        }
-        if k >= n_terms {
-            let kk = k - n_terms;
-            d2_ik += (&lv1.dmuth.column(kk) * &eta1_i).sum();
-        }
+        // u: what b2 is multiplied by in d2 (∂D/∂η), p2 (2·Σλ_jS_jβ) and
+        // ldet2 (½·∂W/∂η against the leverages).
+        let g_dev = self.xs.t_dot_vec(self.dmu_arr.view());
+        let g_det = self.xs.t_dot_vec((&lv1.dmu3 * h).view());
+        let u = (g_dev + 2.0 * &self.s_beta_total) * half_phi + 0.25 * g_det;
+        let adj = self.a_inv.dot(&u) * 0.5;
+        let x_adj = self.xs.dot_vec(adj.view());
 
-        // ── p2[i,k]: second deriv of P = β'(Σ λ S)β ──────────
-        // p2 = 2·b2'·s_beta_total + 2·b1[i]'·(Σ λ_m S_m · b1[k])
-        //      + extra λ terms when i or k is ρ.
-        let mut p2_ik = 0.0_f64;
-        for r in 0..p {
-            p2_ik += 2.0 * b2_ik[r] * s_beta_total[r];
-        }
-        // 2 · b1[i]' · (Σ λ_m S_m · b1[k])
-        let mut s_b1_k = Array1::<f64>::zeros(p);
-        for m in 0..n_terms {
-            let s_m_b1_k = s_b1[m].column(k);
-            for r in 0..p {
-                s_b1_k[r] += lambda[m] * s_m_b1_k[r];
-            }
-        }
-        for r in 0..p {
-            p2_ik += 2.0 * b1[[r, i]] * s_b1_k[r];
-        }
-        if k < n_terms {
-            let s_k_beta = &s_beta[k];
-            let lam = lambda[k];
-            let mut acc = 0.0_f64;
-            for r in 0..p {
-                acc += b1[[r, i]] * s_k_beta[r];
-            }
-            p2_ik += 2.0 * lam * acc;
-        }
-        if i < n_terms {
-            let s_i_beta = &s_beta[i];
-            let lam = lambda[i];
-            let mut acc = 0.0_f64;
-            for r in 0..p {
-                acc += b1[[r, k]] * s_i_beta[r];
-            }
-            p2_ik += 2.0 * lam * acc;
-        }
-        if i == k && i < n_terms {
-            let s_i_beta = &s_beta[i];
-            let lam = lambda[i];
-            let mut acc = 0.0_f64;
-            for r in 0..p {
-                acc += beta[r] * s_i_beta[r];
-            }
-            p2_ik += lam * acc;
-        }
+        // Every pair: coefficient of η1[i]·η1[k] per row.
+        let c = Array1::from_shape_fn(n, |r| {
+            self.dmu2_arr[r] * half_phi - lv1.dmu3[r] * x_adj[r] + 0.25 * h[r] * lv2.dmu4[r]
+        });
+        let base = eta1.t().dot(&(eta1 * &c.insert_axis(Axis(1))));
+        // Pairs with a shape axis: coefficient of the other axis's η1.
+        let t = Array2::from_shape_fn((n, n_shape), |(r, a)| {
+            lv1.dmuth[[r, a]] * half_phi - lv1.dmu2th[[r, a]] * x_adj[r]
+                + 0.25 * h[r] * lv2.dmu3_th[[r, a]]
+        });
+        let cross = eta1.t().dot(&t);
 
-        // ── ldet2[i,k]: ½ ∂² log|A| via trace identity.
-        //   ldet2 = tr(A_inv · a2[i,k]) - tr((A_inv·a1[i])·(A_inv·a1[k]))
-        // Build w2[r] = ∂²(W's diag)/(∂θ_i ∂θ_k) — broadcast-expr form.
-        let mut w2: Array1<f64> = &lv2.dmu4 * &eta1_i * eta1_k + dmu3 * &eta2_ik;
-        if i >= n_terms {
-            let ii = i - n_terms;
-            w2 = w2 + &lv2.dmu3_th.column(ii) * &eta1_k;
+        let mut s_b1_total = Array2::<f64>::zeros(b1.dim());
+        for (lam, s_b1_m) in lambda.iter().zip(s_b1) {
+            s_b1_total.scaled_add(*lam, s_b1_m);
         }
-        if k >= n_terms {
-            let kk = k - n_terms;
-            w2 = w2 + &lv2.dmu3_th.column(kk) * &eta1_i;
-        }
-        if i >= n_terms && k >= n_terms {
-            let ii = i - n_terms;
-            let kk = k - n_terms;
-            let pair = shape_pair_index(ii.min(kk), ii.max(kk), n_shape);
-            w2 = w2 + lv2.dmu2_th2.column(pair);
-        }
-        // a2[i,k] = X' · diag(0.5·w2) · X  (+ λ_i·S_i if diagonal ρ),
-        // so tr(A_inv · a2[i,k]) = 0.5·Σ w2·h (+ λ_i·tr(A_inv·S_i)).
-        let mut tr_term1: f64 = 0.5 * (&w2 * h).sum();
-        if i == k && i < n_terms {
-            tr_term1 += lambda[i] * tr_ainv_s[i];
-        }
-        // tr((A_inv·a1[i])·(A_inv·a1[k])) — symmetric matrix prod.
-        let tr_term2: f64 = ndarray::Zip::from(&ai_a1[i])
-            .and(&ai_a1_t[k])
-            .fold(0.0, |acc, a, b| acc + a * b);
-        let ldet2_ik = tr_term1 - tr_term2;
+        let b1_s_b1 = b1.t().dot(&s_b1_total);
 
-        // ── Assemble Hessian entry ────────────────────────────
-        (d2_ik + p2_ik) / (2.0 * phi) - ls2_full[[i, k]] + 0.5 * ldet2_ik
+        let mut hess = Array2::<f64>::zeros((ntot, ntot));
+        for i in 0..ntot {
+            for k in i..ntot {
+                let mut v = base[[i, k]] + 2.0 * half_phi * b1_s_b1[[i, k]] - self.ls2_full[[i, k]];
+                if k >= n_terms {
+                    v += cross[[i, k - n_terms]];
+                }
+                if i >= n_terms {
+                    v += cross[[k, i - n_terms]];
+                    let pair = shape_pair_index(i - n_terms, k - n_terms, n_shape);
+                    v += (0..n)
+                        .map(|r| {
+                            lv2.dth2[[r, pair]] * half_phi - lv2.dmu_th2[[r, pair]] * x_adj[r]
+                                + 0.25 * h[r] * lv2.dmu2_th2[[r, pair]]
+                        })
+                        .sum::<f64>();
+                }
+                // λ_j·S_j is itself a function of ρ_j: its part of rhs
+                // (−2λ_jS_jb1) and of p2 (2λ_j·b1'S_jβ), once per ρ axis.
+                for (j, other) in [(k, i), (i, k)] {
+                    if j < n_terms {
+                        v += 2.0
+                            * lambda[j]
+                            * (half_phi * b1.column(other).dot(&s_beta[j])
+                                - adj.dot(&s_b1[j].column(other)));
+                    }
+                }
+                if i == k && i < n_terms {
+                    v += lambda[i]
+                        * (half_phi * self.beta.dot(&s_beta[i]) - 2.0 * adj.dot(&s_beta[i])
+                            + 0.5 * self.tr_ainv_s[i]);
+                }
+                // −½·tr((A⁻¹a1[i])·(A⁻¹a1[k]))
+                v -= 0.5
+                    * ndarray::Zip::from(&self.ai_a1[i])
+                        .and(&self.ai_a1_t[k])
+                        .fold(0.0, |acc, a, b| acc + a * b);
+                hess[[i, k]] = v;
+                hess[[k, i]] = v;
+            }
+        }
+        hess
     }
 }

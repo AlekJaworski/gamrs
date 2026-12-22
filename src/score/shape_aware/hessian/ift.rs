@@ -361,9 +361,6 @@ where
 
         let ls2_full = self.ls2_full(family, n_shape);
 
-        // ---- Main symmetric loop: for each (i, k) with i ≤ k, fill the
-        // Hessian entry. Mirrors `tdist_gdi2_native` lines 1441-1551 with
-        // index ranges adjusted to gamrs's `[ρ; θ]` layout.
         // S_m·b1[k] and S_j·β, reused across the (i, k) pairs.
         let s_b1: Vec<Array2<f64>> = self.s_list.iter().map(|s_m| s_m.dot(&b1)).collect();
         let s_beta: Vec<Array1<f64>> = self.s_list.iter().map(|s_j| s_j.dot(&fit.beta)).collect();
@@ -399,16 +396,8 @@ where
             phi,
             n_terms,
             n_shape,
-            p,
         };
-        let mut hess = Array2::<f64>::zeros((ntot, ntot));
-        for i in 0..ntot {
-            for k in i..ntot {
-                let v = parts.entry(i, k);
-                hess[[i, k]] = v;
-                hess[[k, i]] = v;
-            }
-        }
+        let mut hess = parts.hessian();
 
         let rho = theta.slice(ndarray::s![..n_terms]).to_owned();
         let log_det_s = self.log_det_s.eval(&rho)?;

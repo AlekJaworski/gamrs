@@ -324,9 +324,7 @@ fn total_dev<F: BamFamily>(
     w: &Array1<f64>,
     theta: &[f64],
 ) -> f64 {
-    (0..y.len())
-        .map(|i| family.dev_resid(y[i], mu[i], w[i], theta))
-        .sum()
+    family.dev_sum(y, mu.view(), w.view(), theta)
 }
 
 /// mgcv's `bgam.fit` for every family but gaussian identity.
@@ -370,13 +368,7 @@ fn fit_pirls_bam<F: BamFamily>(
                 eta = x.dot(c);
             }
             mu = linkinv(&eta);
-            dev = 0.0;
-            for i in 0..n {
-                let (zi, wi) = family.working(y[i], eta[i], mu[i], pw[i], &theta);
-                z[i] = zi;
-                wz[i] = wi;
-                dev += family.dev_resid(y[i], mu[i], pw[i], &theta);
-            }
+            dev = family.working_rows(y, &eta, &mu, &pw, &theta, &mut z, &mut wz);
             if !dev.is_finite() {
                 return Err(GamrsError::InvalidParameter(
                     "bam: non-finite deviance".into(),
