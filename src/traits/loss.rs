@@ -62,6 +62,20 @@ pub fn shape_pair_index(i: usize, j: usize, n_theta: usize) -> usize {
 /// `saturated_log_lik`.
 pub trait Loss {
     fn deviance_per_obs(&self, y: f64, mu: f64) -> f64;
+
+    /// `Σ prior_w · D(y, μ)`; non-finite whenever any row's deviance is.
+    fn deviance_sum(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        mu: ndarray::ArrayView1<f64>,
+        prior_w: ndarray::ArrayView1<f64>,
+    ) -> f64 {
+        let mut s = 0.0;
+        for i in 0..y.len() {
+            s += prior_w[i] * self.deviance_per_obs(y[i], mu[i]);
+        }
+        s
+    }
     /// Saturated log-likelihood — required for REML/LAML criterion.
     ///
     /// `scale` is the dispersion σ² at the current outer probe (the σ²
@@ -79,21 +93,36 @@ pub trait Loss {
     fn weighted_saturated_log_lik(&self, y: f64, w: f64, scale: f64) -> f64 {
         w * self.saturated_log_lik(y, scale)
     }
+    /// What [`Self::saturated_log_lik`] leaves out of `Σ log f(y)`: a number
+    /// fixed by the data, so no estimate needs it. Only the reported REML
+    /// carries it. Inside the search it would change the score's size, which
+    /// the stopping tolerance is measured against.
+    fn omitted_log_lik(
+        &self,
+        _y: ndarray::ArrayView1<f64>,
+        _prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> f64 {
+        0.0
+    }
     /// `∂D/∂μ` per observation. Used inside the PIRLS working response.
-    /// Default returns `2(y - μ)` for the Gaussian squared-error case.
-    fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
-        -2.0 * (y - mu)
-    }
-    /// `∂²D/∂μ²` per observation. Default `2.0` for Gaussian.
-    fn d2_loss_dmu(&self, _y: f64, _mu: f64) -> f64 {
-        2.0
-    }
+    fn d_loss_dmu(&self, y: f64, mu: f64) -> f64;
+    /// `∂²D/∂μ²` per observation.
+    fn d2_loss_dmu(&self, y: f64, mu: f64) -> f64;
     /// Known dispersion if any; `None` means "profile σ² from the fit"
     /// (Gaussian, Gamma); `Some(1.0)` means "σ² is fixed at 1" (Bernoulli,
     /// Poisson). This is what lets `ClosedFormEnvelopeScore` dispatch
     /// between the profiled-σ² and known-σ² REML formulae.
     fn fixed_dispersion(&self) -> Option<f64> {
         None
+    }
+
+    /// Where the next inner fit starts, given the η fitted at the shape
+    /// parameters of `previous`.
+    fn start_from(&self, _previous: &Self, eta: ndarray::ArrayView1<f64>) -> ndarray::Array1<f64>
+    where
+        Self: Sized,
+    {
+        eta.to_owned()
     }
 
     /// Profile σ̂²(ρ) that solves `∂REML/∂σ² = 0` at fixed ρ — i.e. the
@@ -400,19 +429,15 @@ pub trait Loss {
     /// [`shape_pair_index`]. The full analytic Hessian path subtracts
     /// this per axis pair (the `−ls2` row of mgcv `gam.fit5.r:1668`).
     ///
-    /// Default returns `vec![0.0; n_θ·(n_θ+1)/2]` — correct when
-    /// `saturated_log_lik` is θ-independent (Bernoulli/Poisson/Gaussian/
-    /// Ocat). Families with θ-dependent ls (TDist, NegBin, Tweedie via
-    /// φ-Hessian) MUST override or the Hessian's `∂²ls/∂θ²` term is
-    /// silently zeroed.
+    /// A family with shape parameters must supply it; the default refuses.
     fn sum_saturated_log_lik_d2theta(
         &self,
         _y: ndarray::ArrayView1<f64>,
         _scale: f64,
         _prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Vec<f64> {
-        let n_theta = self.n_shape_params();
-        vec![0.0; n_theta * (n_theta + 1) / 2]
+        assert_eq!(self.n_shape_params(), 0, "missing ∂²ls/∂θ²");
+        Vec::new()
     }
 
     /// `Σᵢ ∂ls(y_i; scale) / ∂θ_k` for k in 0..n_shape_params — the
@@ -421,11 +446,7 @@ pub trait Loss {
     /// `shape_aware/gradient.rs:343` subtracts this per shape axis (mgcv
     /// `gam.fit5.r:1668`, the `-ls$d1` row of the shape block).
     ///
-    /// Default returns `vec![0.0; n_shape]` — correct for any family whose
-    /// `saturated_log_lik` is θ-independent (ocat: ls≡0;
-    /// Bernoulli/Poisson/Gaussian: ls depends only on y/φ). Families with
-    /// θ-dependent ls (NegBin, scat/TDist, Tweedie shape derivatives) MUST
-    /// override.
+    /// A family with shape parameters must supply it; the default refuses.
     ///
     /// Prior weights are NOT applied here — the caller multiplies in
     /// `wt[i]` at the assembly step.
@@ -435,60 +456,20 @@ pub trait Loss {
         _scale: f64,
         _prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Vec<f64> {
-        vec![0.0; self.n_shape_params()]
-    }
-
-    /// Per-family rank adjustment applied at the score-formula's
-    /// `Σ rank·log λ` term. Default 0 (use the mathematically-correct
-    /// positive-eigenvalue count). Ocat returns −1 to match v0.x's mgcv
-    /// `non_zero_rows − 2` heuristic for centered CR splines — closes the
-    /// 1.23-unit score-formula offset that was driving 5.95% multi-smooth
-    /// ocat μ-RMSE (parity diagnostic 2026-05-28).
-    ///
-    /// **Why family-scoped, not basis-scoped**: empirically, applying this
-    /// adjustment globally regresses Gaussian additive and other shape-aware
-    /// families that had been at their existing "documented parity floor"
-    /// thanks to a different error cancellation. The mgcv heuristic is
-    /// mathematically off-by-one for centered CR but downstream code
-    /// (PIRLS, σ̂², etc.) is wired around that convention in family-specific
-    /// ways. Ocat is the only family whose convergence basin was visibly
-    /// driven by this; others stay on `0` until per-family investigation.
-    fn score_rank_adjustment(&self) -> i32 {
-        0
+        assert_eq!(self.n_shape_params(), 0, "missing ∂ls/∂θ");
+        Vec::new()
     }
 
     /// Per-family inner-PIRLS β-change convergence tolerance. Default
     /// `1e-9` (gamrs's historical PirlsOpts default). Families that need
     /// to match v0.x's per-family inner-PIRLS tolerance override:
-    /// ocat returns `1e-8` matching `fit_pirls_ocat`'s `tolerance` arg
-    /// passed from `lib.rs:968`.
+    /// scat returns `1e-8`.
     ///
     /// The hook lets the shape-aware driver pass v0.x's per-family
     /// tolerance into `PirlsOpts.dev_rel_tol` at score construction —
     /// shrinks the Layer-3 β-residual to v0.x's stopping point.
     fn pirls_dev_rel_tol(&self) -> f64 {
         1.0e-9
-    }
-
-    /// Force the joint-Newton outer to use full FD on the REML score
-    /// VALUE (instead of the analytic-IFT/FD-on-grad path) when computing
-    /// the joint Hessian. Default `false` — families with reliable
-    /// analytic shape derivatives stay on the cheaper IFT path.
-    ///
-    /// **Ocat returns `true`**: the ordered-thresholds + η surface has a
-    /// near-flat coordinated-shift ridge that the partial-analytic Hessian
-    /// captures poorly (FD-on-analytic-grad along the shape axes leaves
-    /// the ρ-θ off-diagonal information sparse). mgcv_rust uses full FD
-    /// on the score value for ocat exactly for this reason — see
-    /// `~/vibe_coding/nn_exploring/src/smooth.rs:622` (`reml_joint_ocat_finite_diff`).
-    ///
-    /// Cost: `1 + 2·d²` PIRLS solves per outer iter (d = n_terms +
-    /// n_shape) vs `1 + 2·n_shape` for the IFT path. For ocat at multi-
-    /// smooth with R=4 and 2 smooths, d=4 → 33 PIRLS/iter vs 5. Slower
-    /// per iter, but the joint Hessian captures cross-coupling that
-    /// stabilises the outer Newton on the scale-indeterminacy ridge.
-    fn prefers_full_fd_hessian(&self) -> bool {
-        false
     }
 
     /// Analytic contribution to the score's gradient w.r.t. THIS loss's

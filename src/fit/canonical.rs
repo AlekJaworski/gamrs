@@ -41,6 +41,7 @@ use crate::design::{Cr, DesignStrategy, PreparedDesign};
 use crate::error::Result;
 use crate::family::{ConstantVariance, Family, Gaussian, IdentityLink};
 use crate::inner::{CholeskySolver, LinearSolver};
+use crate::input::check_response;
 use crate::score::{MgcvTwoSigmaProfile, Profile};
 use crate::traits::{Link, Loss, VarianceFn};
 
@@ -119,6 +120,7 @@ where
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
     ) -> Result<FittedGam> {
+        check_response(x.nrows(), y, prior_weights)?;
         if prep.constraints.is_some()
             && !<L as FamilyFitWithSolver<K, V, CholeskySolver>>::SHAPE_CONSTRAINTS
         {
@@ -268,6 +270,7 @@ where
     V: VarianceFn + Clone,
     S: LinearSolver,
 {
+    check_response(x.nrows(), y, prior_weights)?;
     let prep = Cr { k }.prepare(x)?;
     super::fit_identifiable(prep, prior_weights, |prep| {
         L::fit_from_prep_canonical(family, prep, x, y, prior_weights)

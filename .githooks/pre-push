@@ -1,0 +1,8 @@
+#!/bin/sh
+# Enable once per clone: git config core.hooksPath .githooks
+# CI runs the full suites; this catches what would fail there within seconds.
+set -e
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo check --features python
+cargo test --release --lib

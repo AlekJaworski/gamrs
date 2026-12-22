@@ -22,7 +22,6 @@
 //! term proportional to λ to a gradient whose true value decays like 1/λ. On a
 //! ridge this shallow that flipped the sign, the Newton stepped the wrong way,
 //! and the fallback returned the standing point. See
-//! `ShapeInnerBuilder::score_ridge_scale` and
 //! `score_tests.rs::tdist_analytic_rho_grad_matches_fd`.
 //!
 //! Fixture: fully synthetic — `scripts/r/gen_scat_flat_ridge_fixture.R`, seed 1.
@@ -180,8 +179,7 @@ fn flat_ridge_fixture_really_has_no_interior_lambda_optimum() {
 /// lands on mgcv's answer.
 ///
 /// This was `#[ignore]`d and paired with a "gap stays bounded" guard until the
-/// spurious `∂ridge/∂ρ` term came out of `compute_rho_envelope_gradient` (see
-/// `ShapeInnerBuilder::score_ridge_scale`). Before that fix: edf 2.1316 against
+/// spurious `∂ridge/∂ρ` term came out of `compute_rho_envelope_gradient`. Before that fix: edf 2.1316 against
 /// mgcv's 2.0102, a $291.2 curve gap, and the outer stopping after 7 iters
 /// because its own analytic gradient had the wrong sign. After: edf 2.0015,
 /// $22.3, 17 iters.

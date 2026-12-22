@@ -101,10 +101,6 @@ class GAM:
                 f"GAM fits one predictor; x has {x_arr.shape[1]} columns. "
                 "Use gamrs.Gam for several predictors."
             )
-        if x_arr.shape[0] != y_arr.shape[0]:
-            raise ValueError(
-                f"x and y must have the same length; got x={x_arr.shape[0]}, y={y_arr.shape[0]}"
-            )
         w_arr = (
             _ensure_1d_float64(weights, name="weights") if weights is not None else None
         )
@@ -321,16 +317,21 @@ class TiTerm:
 
 @dataclass(frozen=True)
 class TpsTerm:
-    """Isotropic thin-plate regression spline `s(x_cols, bs='tp')` —
-    one smoothing parameter per term, arbitrary number of input
-    margins. Read from ``cols`` columns of ``x``.
+    """Thin-plate regression spline, mgcv's ``s(x, z, bs="tp")``: an isotropic
+    smooth of one or more columns that share a scale, with one smoothing
+    parameter.
 
-    ``cols`` is a tuple of column references (length ≥ 2; ints or strings,
-    mixed allowed). ``k`` is the truncated-eigenbasis dimension (defaults
-    to ``10 * len(cols)``).
+    ``cols`` is one column reference or a tuple of them (ints or strings).
+    ``k`` defaults to mgcv's: 10, 30 and 110 for 1, 2 and 3 columns. The data
+    must hold at least ``k`` distinct locations. Above 2000 of them the basis
+    is built on the same random 2000 that mgcv draws.
     """
-    cols: Tuple[Col, ...]
+    cols: Union[Col, Tuple[Col, ...]]
     k: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        one_column = isinstance(self.cols, (str, int, np.integer))
+        object.__setattr__(self, "cols", (self.cols,) if one_column else tuple(self.cols))
 
 
 _SHAPES = ("increasing", "decreasing")
@@ -439,6 +440,12 @@ def by_or_none(by: Optional[Col]) -> Optional[int]:
     return None if by is None else int(by)
 
 
+def tps_k(term: TpsTerm) -> int:
+    if term.k is not None:
+        return int(term.k)
+    return _gamrs_native.thin_plate_default_k(len(term.cols))
+
+
 def _term_to_tuple(term: Term) -> tuple:
     """Convert a typed `Term` to the tuple form `_gamrs_native.fit_additive`
     expects at the FFI boundary. Strings live ONLY here, between the
@@ -478,9 +485,7 @@ def _term_to_tuple(term: Term) -> tuple:
         )
         return (cols_tup, "ti", k_tup)
     if isinstance(term, TpsTerm):
-        cols_tup = tuple(int(c) for c in term.cols)
-        k_val = int(term.k) if term.k is not None else 10 * len(cols_tup)
-        return (cols_tup, "tp", k_val)
+        return (tuple(int(c) for c in term.cols), "tp", tps_k(term))
     if isinstance(term, ScTerm):
         return (int(term.col), "sc", int(term.k), term.shape)
     if isinstance(term, TeScTerm):
@@ -533,11 +538,6 @@ def fit_additive(
             f"x must be 2-D (n_obs, n_input_dims); got ndim={x_arr.ndim} (shape={x_arr.shape})"
         )
     y_arr = _ensure_1d_float64(y, name="y")
-    if x_arr.shape[0] != y_arr.shape[0]:
-        raise ValueError(
-            f"x and y must have the same number of rows; got x.shape[0]={x_arr.shape[0]}, "
-            f"y.shape[0]={y_arr.shape[0]}"
-        )
     w_arr = (
         _ensure_1d_float64(weights, name="weights") if weights is not None else None
     )

@@ -11,8 +11,6 @@
 //!                     constant weights).
 //! - `pirls`         — `PirlsInner` — penalised IRLS for canonical-link GLM
 //!                     exponential families.
-//! - `gam_fit5`      — `OcatInner` — gam.fit5-style joint β + working-weights
-//!                     fit for the ocat extended family.
 //! - `armijo`        — `ArmijoElfInner` — Armijo-backtracking Newton for
 //!                     ELF / quantile families.
 
@@ -23,7 +21,6 @@ use crate::error::{GamrsError, Result};
 
 pub mod armijo;
 pub mod closed_form;
-pub mod gam_fit5;
 pub mod linalg;
 pub(crate) mod pcls;
 pub mod pirls;
@@ -32,7 +29,6 @@ pub use split::DesignMatrix;
 
 pub use armijo::{ArmijoElfInner, ArmijoElfOpts};
 pub use closed_form::{gaussian_inner_solve, GaussianClosedFormInner};
-pub use gam_fit5::OcatInner;
 pub use linalg::{
     chol_back_solve, chol_forward_solve, factor_and_solve, CholeskySolver, LinearSolver, LuSolver,
 };

@@ -39,6 +39,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::design::Predictor;
 use crate::error::{GamrsError, Result};
+use crate::input::check_size;
 
 mod bam;
 pub mod canonical;
@@ -66,7 +67,10 @@ pub use canonical::{
 };
 pub use driver::{ExplicitInit, LambdaInit, MgcvInit, SmartInit, ZeroInit};
 pub use gaulss::{fit_gaulss, GaulssFit, GaulssOpts};
-pub use qgam::{fit_quantile_qgam, fit_quantile_qgam_weighted, fit_quantile_qgam_with, QgamCalibration, QgamOpts, QgamPilot, QgamUnits, QgamVersion};
+pub use qgam::{
+    fit_quantile_qgam, fit_quantile_qgam_weighted, fit_quantile_qgam_with, QgamCalibration,
+    QgamOpts, QgamPilot, QgamUnits, QgamVersion,
+};
 pub use shash::{fit_shash, ShashGamFit, ShashGamOpts};
 
 /// Link kind tag carried on the [`FittedGam`] so `predict_ci` /
@@ -193,6 +197,10 @@ pub struct FittedGam {
     /// snapshots.
     #[cfg_attr(feature = "persistence", serde(default))]
     pub stats: crate::stats::FitStatsSnapshot,
+    /// How the smoothing-parameter search ended. Not saved, so `None` on a
+    /// loaded model.
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    pub stop: Option<crate::traits::OuterStop>,
 }
 
 impl FittedGam {
@@ -435,6 +443,8 @@ pub(crate) fn fit_identifiable(
         aliased_columns, with_zero_coefficients, with_zero_variance, without_columns,
     };
     let dropped = aliased_columns(&prep.x_design, &prep.s_list, prior_weights)?;
+    let (n, p) = prep.x_design.dim();
+    check_size(n, p - dropped.len())?;
     if dropped.is_empty() {
         return fit(prep);
     }
@@ -442,32 +452,6 @@ pub(crate) fn fit_identifiable(
     fitted.beta = with_zero_coefficients(fitted.beta.view(), &dropped);
     fitted.vcov = with_zero_variance(&fitted.vcov, &dropped);
     Ok(fitted)
-}
-
-/// Check `x.nrows() == y.len()` and (optionally) `weights.len() == x.nrows()`.
-pub(crate) fn check_lengths(
-    x: ArrayView2<f64>,
-    y: ArrayView1<f64>,
-    weights: Option<ArrayView1<f64>>,
-) -> Result<()> {
-    let n = x.nrows();
-    if n != y.len() {
-        return Err(GamrsError::InvalidParameter(format!(
-            "x and y must have the same number of rows; got x.nrows()={}, y.len()={}",
-            n,
-            y.len()
-        )));
-    }
-    if let Some(w) = weights {
-        if w.len() != n {
-            return Err(GamrsError::InvalidParameter(format!(
-                "prior_weights length must match x rows; got weights.len()={}, x.nrows()={}",
-                w.len(),
-                n
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Reject negative entries in `y`. Used by count families (Poisson,
@@ -583,26 +567,21 @@ pub(crate) fn compute_edf<S: crate::inner::LinearSolver>(
     }
 }
 
-/// Per-term EDF for a multi-smooth fit. Uses the identity
-/// mgcv's per-smooth edf: one entry per term, `dim(term) − Σ_j λ_j·tr(H⁻¹S_j)`
-/// over the term's penalties. A tensor's margins (and a `select` null-space
-/// penalty) share the term's coefficients, so they are summed into one entry.
+/// mgcv's per-smooth edf: one entry per penalised term,
+/// `dim(term) − Σ_j λ_j·tr(H⁻¹S_j)` over the term's penalties (a tensor has
+/// one per margin, and `select` adds one).
 pub(crate) fn compute_edf_per_term<S: crate::inner::LinearSolver>(
     s_list: &[ndarray::Array2<f64>],
+    s_cols: &[(usize, usize)],
     rho: &Array1<f64>,
-    p_design: usize,
     fit: &crate::inner::GaussianInnerFit<S>,
 ) -> Array1<f64> {
     debug_assert_eq!(s_list.len(), rho.len());
-    debug_assert!(s_list.iter().all(|s| s.nrows() == p_design));
-    let groups = crate::design::shared_coef_groups(s_list, &vec![0; s_list.len()]);
-    groups
-        .iter()
-        .map(|g| {
-            let penalised: f64 = g
-                .penalties
-                .iter()
-                .map(|&j| {
+    crate::design::penalised_terms(s_cols)
+        .into_iter()
+        .map(|(penalties, cols)| {
+            let penalised: f64 = penalties
+                .map(|j| {
                     let tr = match fit.fisher.as_ref() {
                         Some((f, _)) => S::trace_a_inv(f, s_list[j].view()),
                         None => fit.trace_a_inv(s_list[j].view()),
@@ -610,7 +589,7 @@ pub(crate) fn compute_edf_per_term<S: crate::inner::LinearSolver>(
                     rho[j].exp() * tr
                 })
                 .sum();
-            g.coefs.len() as f64 - penalised
+            cols.len() as f64 - penalised
         })
         .collect()
 }

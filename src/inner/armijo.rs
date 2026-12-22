@@ -118,7 +118,9 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         Some(
             (self.s_list.iter().zip(s_blocks).enumerate())
                 .map(|(k, (s_k, b))| {
-                    let rhs = b.s_dot(s_k.view(), fit.beta.view()).mapv(|v| -rho[k].exp() * v);
+                    let rhs = b
+                        .s_dot(s_k.view(), fit.beta.view())
+                        .mapv(|v| -rho[k].exp() * v);
                     let db = a_inv.dot(&rhs);
                     (dw_deta * &xs.dot_vec(db.view()) * &lev).sum()
                 })
@@ -146,12 +148,13 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         });
         let xs = self.x_design.split();
         let a_inv = fit.a_inv_ref().clone();
-        let (eta1_per_term, tr_a_newton_inv_s_per_term) = (self.s_list.iter().zip(s_blocks).enumerate())
-            .map(|(k, (s_k, b))| {
-                let db = a_inv.dot(&b.s_dot(s_k.view(), fit.beta.view())) * (-rho[k].exp());
-                (xs.dot_vec(db.view()), b.trace(a_inv.view(), s_k.view()))
-            })
-            .unzip();
+        let (eta1_per_term, tr_a_newton_inv_s_per_term) =
+            (self.s_list.iter().zip(s_blocks).enumerate())
+                .map(|(k, (s_k, b))| {
+                    let db = a_inv.dot(&b.s_dot(s_k.view(), fit.beta.view())) * (-rho[k].exp());
+                    (xs.dot_vec(db.view()), b.trace(a_inv.view(), s_k.view()))
+                })
+                .unzip();
         let tk = super::TkKKTInputs {
             a1,
             a2,
@@ -333,7 +336,11 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         let a_factor = match S::factorize(a_final.clone()) {
             Ok(f) => f,
             Err(_) => {
-                let max_diag = a_final.diag().iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
+                let max_diag = a_final
+                    .diag()
+                    .iter()
+                    .map(|v| v.abs())
+                    .fold(1.0_f64, f64::max);
                 for i in 0..p {
                     a_final[[i, i]] += 1e-7 * max_diag;
                 }
@@ -345,7 +352,8 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         // `∂W/∂η = −(1−2s)·s(1−s)/(λ²σ)` (qgam's `Dmu3 / 2`).
         let dw_deta: Array1<f64> = Array1::from_shape_fn(n, |i| {
             let s = crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf).sigmoid;
-            -self.prior_weight(i) * (1.0 - 2.0 * s) * s * (1.0 - s) / (lambda_elf * lambda_elf * sigma)
+            -self.prior_weight(i) * (1.0 - 2.0 * s) * s * (1.0 - s)
+                / (lambda_elf * lambda_elf * sigma)
         });
 
         Ok(GaussianInnerFit::<S> {

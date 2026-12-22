@@ -2,15 +2,19 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: ['**']
   pull_request:
     branches: [master, main]
+  # release.yml runs this before it publishes.
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test-linux:
+  # Separate from the tests: as the first step of the test job, a formatting
+  # failure kept every Rust test from running from 0.22.0 to 0.24.1.
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -24,10 +28,18 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy
-        # Full target set (lib + tests + benches), errors on warnings.
-        # Benches were ported to the current `Array2<f64>` fit API in
-        # task #105 so `--all-targets` no longer skips them.
+        if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings
+
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install OpenBLAS
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev gfortran
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
       - name: cargo check (python feature)
         # Default features do NOT include `python`, so `cargo test` never
         # compiles src/python.rs. On 2026-05-29 that let an accidental
@@ -36,7 +48,7 @@ jobs:
         # src/python.rs fails CI even before the wheel build.
         run: cargo check --features python
       - name: cargo test (release)
-        run: cargo test --release
+        run: cargo test --release --no-fail-fast
 
   test-python:
     runs-on: ubuntu-latest
@@ -61,10 +73,8 @@ jobs:
           source .venv/bin/activate
           maturin develop --release --features python
       - name: pytest (full battery incl. slow)
-        # Runs the tiered Python suite under tests/python: smoke (API +
-        # regression guards) + parity (mgcv reference parity across all
-        # families) + slow (large-n fixtures). The whole battery is well
-        # under a second of fits, so CI runs every tier.
+        # `-m ""` runs every test. Selecting the tiers by name skipped the 114
+        # tests that carry no marker.
         run: |
           source .venv/bin/activate
-          python -m pytest tests/python -m "smoke or parity or slow"
+          python -m pytest tests/python -m ""

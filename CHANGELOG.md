@@ -7,8 +7,114 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-22
+
+### Added
+
+- **Fits say why their smoothing-parameter search stopped.** `stop_reason_`
+  is mgcv's `outer.info$conv`: `"full convergence"`, `"step failed"` or
+  `"iteration limit reached"`; `outer_grad_norm_` is the largest
+  `|∂REML/∂θ|` where it stopped. A loaded model has neither (`None`): they
+  are not saved, so models saved by earlier versions still load. Rust:
+  `FittedGam::stop`, `OuterFit::stop`.
+
+### Changed
+
+- **`converged_` is `False` when the search stopped where the REML could
+  still fall.** After a failed step, or at the iteration limit, a fit used to
+  count as converged when its gradient was below 1e-3 of the score, a bar
+  200 times looser than mgcv's. It now counts when the step it would take
+  next, by the quadratic model, lowers the REML by no more than the
+  score-change tolerance. On 840 varied fits and the 352 comparison fits,
+  three flags change, all to `False`, and every number is unchanged: two
+  orderings of one negative binomial fit that stopped 1.4e-4 REML units above
+  a lower point, and a weighted quasibinomial fit that stopped 0.15 in log λ
+  short of mgcv's.
+
+- **`TpsTerm` is now mgcv's thin-plate regression spline.** It was a different
+  basis: its knots were evenly spaced rows, so shuffling the rows moved
+  predictions, and its penalty also shrank straight-line trends, so a flat
+  plane cost about 25 effective degrees of freedom where mgcv's costs 3.
+  Fits with a `TpsTerm` change. Fourteen mgcv 1.9-4 fits (1 to 3 columns,
+  repeated locations, more than 2000 locations, Gaussian, Poisson and
+  scaled-t, `select`, `gam` and `bam`) agree to 1e-8 of the fitted values'
+  standard deviation, or 1e-5 where REML is nearly flat in λ and both
+  programs stop short of its minimum.
+  - The default `k` is mgcv's: 10, 30 and 110 for 1, 2 and 3 columns, where it
+    was `10 * len(cols)`.
+  - One column is allowed: `TpsTerm("x")` is mgcv's default `s(x)`.
+  - `select=True` adds a thin-plate term's null-space penalty.
+  - `k` above the number of distinct locations is an error, as in mgcv.
+  - Models saved with the old basis load and predict as before.
+- **Fits refuse inputs they cannot use**, with a `ValueError` that names the
+  problem and the row. Every entry point runs the same check: `Gam`, `GAM`,
+  `fit_additive`, `fit_quantile`, `fit_gaulss`, `fit_shash` and the Rust
+  functions.
+  - NaN or infinity in `y`, or in a column the model reads, used to give a
+    LAPACK error or a fit with `converged_=False`; under Poisson and scaled-t
+    that fit's predictions were finite and looked usable. gamrs does not drop
+    such rows as mgcv does. A NaN in a random effect's column was fitted as a
+    group of its own.
+  - Negative and all-zero weights used to fit and report convergence. Weights
+    of the wrong length panicked in `fit_additive`.
+  - More coefficients than rows is an error, as in mgcv.
+  - `fit_gaulss` raises `RuntimeError` for a numerical failure, as the other
+    fits do, where it raised `ValueError`.
+- **`reml_value_` equals mgcv's for Poisson and grouped binomial fits** under
+  `REML` and `efs`. It left out `Σ log y!` and `Σ log choose(w, wy)`, which
+  depend only on the data. The fits are the same to the last bit.
+- Rust: every derivative of `Link`, `VarianceFn` and `Loss` is a required
+  method. The defaults returned 0, so a family that forgot one compiled and
+  fitted with the wrong weights. `LogitLink` had no third or fourth derivative;
+  no fit used them.
+
+- **Scaled-t fits are faster.** On 6,000 rows, CPU cycles against the previous
+  build: one-smooth fits take about 39% fewer under `REML` and 30% fewer under
+  `fREML`; an 11-term `REML` fit takes about 26% fewer. The outer Hessian
+  solves once where it solved for every pair of smoothing parameters, the
+  inner fit computes each deviance once, and the Hessian's cross-products run
+  in cache-sized blocks. Of 352 comparison fits the 276 outside scaled t,
+  Tweedie and `ocat` are bit-identical; predictions of the others move by at
+  most 3e-6 of their largest value.
+
 ### Fixed
 
+- **Weighted `quasipoisson` and `quasibinomial` fits are mgcv's.** Their
+  scale term counted each row with its prior weight, `Σw·log φ`, where mgcv
+  counts rows, `Σ log(φ/wᵢ)`. Unweighted fits were right. Weighted ones
+  stopped on a failed step short of mgcv's λ: on 600 rows with weights in
+  0.5-2, quasibinomial had 11.54 effective degrees of freedom against mgcv's
+  10.62. They now agree to 1e-5 sd of the predictor. With binomial trial
+  counts as weights (2,000 rows, 5-30 trials) REML took 112 iterations to
+  mgcv's answer and now takes 4, and `efs` agrees with mgcv's `efs` to 8e-8
+  instead of 3e-6. The reported REML of every quasi fit still differs from
+  mgcv's by `n·log(2π)/2`.
+- **Tensor smooths (`te`) for scaled t, negative binomial, Tweedie and
+  `ocat`, and for every family under `method="efs"`.** A tensor's margins
+  penalise the same coefficients; these paths added the margins' ranks where
+  REML needs the rank of the sum, and smoothed too much. On 600 rows with
+  `te(a, b, k=5)` the t fit had 18.48 effective degrees of freedom against
+  mgcv's 19.64, Tweedie 8.42 against 10.09, and Bernoulli under `efs` 4.00
+  against 7.19. They now match mgcv: edf to 1e-3, the predictor to 1e-4 sd.
+  Gaussian, Poisson and Bernoulli under REML were right and do not move.
+- **`TiTerm` has all its coefficients.** It centred each margin, as mgcv
+  does, and then constrained the product once more, which mgcv does not. Every
+  `ti` fit had one coefficient too few and was up to 0.7 sd of the predictor
+  from mgcv. Saved models still predict what they did.
+- **`ocat` fits are mgcv's.** Ordered-categorical models had a solver of their
+  own that penalised directions mgcv leaves free, counted each penalty's rank
+  one short, and kept the gaps between cut points below 20. With two smooths
+  λ could be out by a factor of 30,000. They now run through the solver every
+  other family uses, with exact derivatives. Five mgcv fits (3 to 5 categories,
+  weights, a rare category) agree to 2e-4 of the predictor's standard
+  deviation where a term is a straight line and to 1e-9 elsewhere, and fits
+  take up to 90% fewer instructions.
+  - Categories that a smooth separates exactly have no best fit, and mgcv
+    mostly stops with an error. gamrs returns a usable fit, now often with
+    `converged_=False`.
+  - Removed: the native `evaluate_reml_at_ocat`, and in Rust the `OcatInner`
+    solver, its builder, and `OcatLoss`'s public fields (use `alpha()` and
+    `n_cats()`).
 - **Steps in the Tweedie series' p-derivative.** `digamma` and `trigamma`
   stopped their asymptotic series too early and were off by up to 1.2e-10
   and 1.9e-10, with a jump each time the argument crossed an integer below 7.

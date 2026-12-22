@@ -49,6 +49,7 @@ pub mod family;
 pub mod fit;
 pub mod gamlss;
 pub mod inner;
+pub(crate) mod input;
 pub mod outer;
 pub mod profile;
 pub(crate) mod r_rng;
@@ -69,7 +70,8 @@ pub use design::{
 pub use error::{GamrsError, Result};
 pub use family::{ocat_init_theta, OcatLoss, OcatVariance};
 pub use fit::{
-    fit, fit_bam, fit_gaulss, fit_quantile_qgam, fit_quantile_qgam_weighted, fit_quantile_qgam_with, fit_shash, fit_with, fit_with_design, fit_with_solver, FamilyFit,
+    fit, fit_bam, fit_gaulss, fit_quantile_qgam, fit_quantile_qgam_weighted,
+    fit_quantile_qgam_with, fit_shash, fit_with, fit_with_design, fit_with_solver, FamilyFit,
     FamilyFitWithSolver, FitWithProfile, FittedGam, GaulssFit, GaulssOpts, LinkKind, PredictScale,
     QgamCalibration, QgamOpts, QgamPilot, QgamUnits, QgamVersion, ShashGamFit, ShashGamOpts,
 };

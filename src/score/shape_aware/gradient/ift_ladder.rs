@@ -44,19 +44,23 @@ fn ift_dbeta_drho_matches_fd_of_beta_hat() {
         x_design: x_design.into(),
         y,
         prior_weights: None,
+        log_det_s: crate::score::penalty_det::PenaltyLogDet::new(
+            std::slice::from_ref(&s),
+            &[rank],
+            &[0.0],
+        ),
         s_list: vec![s].into(),
         s_blocks: Default::default(),
         family_base: tdist_identity(5.0, 1.0),
-        rank_s_list: vec![rank],
         mp: 2,
-        log_pseudo_det_s_list: vec![0.0],
         coords: CoordsKind::Identity,
         pirls_opts: PirlsOpts::default(),
         inner_builder: PirlsInnerBuilder,
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData::<CholeskySolver>,
         accepted_state: RefCell::new(None),
-        last_eta: RefCell::new(None),
+        last_fit: RefCell::new(None),
+        accepted_fit: RefCell::new(None),
         stats: crate::stats::FitStats::new(),
     };
 
@@ -64,7 +68,7 @@ fn ift_dbeta_drho_matches_fd_of_beta_hat() {
     // PIRLS from the last converged η̂, which would make an FD of β̂
     // path-dependent and quietly contaminate the comparison.
     let cold = |sc: &ShapeAwareEnvelopeScore<_, _, _, _, _, CholeskySolver>, th: &Array1<f64>| {
-        *sc.last_eta.borrow_mut() = None;
+        *sc.last_fit.borrow_mut() = None;
         *sc.accepted_state.borrow_mut() = None;
         sc.fit_inner_at(th).unwrap().0
     };
@@ -76,10 +80,10 @@ fn ift_dbeta_drho_matches_fd_of_beta_hat() {
         let mut tm = th.clone();
         tp[i] += h;
         tm[i] -= h;
-        *score.last_eta.borrow_mut() = None;
+        *score.last_fit.borrow_mut() = None;
         *score.accepted_state.borrow_mut() = None;
         let vp = score.value(&tp).unwrap();
-        *score.last_eta.borrow_mut() = None;
+        *score.last_fit.borrow_mut() = None;
         *score.accepted_state.borrow_mut() = None;
         let vm = score.value(&tm).unwrap();
         (vp - vm) / (2.0 * h)
@@ -89,7 +93,7 @@ fn ift_dbeta_drho_matches_fd_of_beta_hat() {
     for &rho0 in &[0.0_f64, 4.0, 8.0] {
         let theta = Array1::from_vec(vec![rho0, 0.0, ln(5.0)]);
         let (fit, fam) = {
-            *score.last_eta.borrow_mut() = None;
+            *score.last_fit.borrow_mut() = None;
             *score.accepted_state.borrow_mut() = None;
             score.fit_inner_at(&theta).unwrap()
         };

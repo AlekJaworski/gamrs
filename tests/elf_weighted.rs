@@ -30,7 +30,14 @@ fn load(name: &str) -> Fixture {
 fn fit(fx: &Fixture, w: Option<&Array1<f64>>) -> (FittedGam, Array2<f64>) {
     let d = fx.x[0].len();
     let x = Array2::from_shape_fn((fx.x.len(), d), |(i, j)| fx.x[i][j]);
-    let terms = (0..d).map(|col| TermSpec::Cr { col, k: fx.k, pc: None, by: None }).collect();
+    let terms = (0..d)
+        .map(|col| TermSpec::Cr {
+            col,
+            k: fx.k,
+            pc: None,
+            by: None,
+        })
+        .collect();
     let y = Array1::from_vec(fx.y.clone());
     let f = fit_with_design(
         elf_identity(fx.tau, fx.sigma, fx.co),
@@ -55,10 +62,21 @@ fn check(name: &str) {
         .map(|(a, b)| (a - b).abs() / b.abs().max(1e-8))
         .fold(0.0, f64::max);
     let range = fx.fitted.iter().map(|v| v.abs()).fold(0.0, f64::max);
-    let abs = curve.iter().zip(&fx.fitted).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-    eprintln!("{name}: curve max rel {rel:.2e}, max |Δ|/max|curve| {:.2e}", abs / range);
+    let abs = curve
+        .iter()
+        .zip(&fx.fitted)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "{name}: curve max rel {rel:.2e}, max |Δ|/max|curve| {:.2e}",
+        abs / range
+    );
     // Relative to the curve's size: pointwise ratios blow up where it crosses 0.
-    assert!(abs / range < 1e-6, "{name}: curve off mgcv by {:.2e} of max|curve|", abs / range);
+    assert!(
+        abs / range < 1e-6,
+        "{name}: curve off mgcv by {:.2e} of max|curve|",
+        abs / range
+    );
 }
 
 #[test]
@@ -91,12 +109,23 @@ fn negative_or_all_zero_weights_are_refused() {
     let msg = |w: &Array1<f64>| {
         let d = fx.x[0].len();
         let x = Array2::from_shape_fn((fx.x.len(), d), |(i, j)| fx.x[i][j]);
-        let terms = vec![TermSpec::Cr { col: 0, k: fx.k, pc: None, by: None }];
+        let terms = vec![TermSpec::Cr {
+            col: 0,
+            k: fx.k,
+            pc: None,
+            by: None,
+        }];
         let y = Array1::from_vec(fx.y.clone());
-        fit_with_design(elf_identity(fx.tau, fx.sigma, fx.co), Additive { terms }, x.view(), y.view(), Some(w.view()))
-            .err()
-            .expect("refused")
-            .to_string()
+        fit_with_design(
+            elf_identity(fx.tau, fx.sigma, fx.co),
+            Additive { terms },
+            x.view(),
+            y.view(),
+            Some(w.view()),
+        )
+        .err()
+        .expect("refused")
+        .to_string()
     };
     assert!(msg(&w).contains("finite and >= 0"), "{}", msg(&w));
     assert!(msg(&Array1::zeros(fx.y.len())).contains("all zero"));

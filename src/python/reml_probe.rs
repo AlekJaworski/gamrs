@@ -7,157 +7,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::Bound;
 
+use crate::input::check_response;
+use crate::score::penalty_det::PenaltyLogDet;
+
 use super::map_err;
-
-pub(super) fn ocat<'py>(
-    py: Python<'py>,
-    y: PyReadonlyArray1<'py, f64>,
-    x: PyReadonlyArray2<'py, f64>,
-    theta: PyReadonlyArray1<'py, f64>,
-    n_cats: usize,
-    k_per_term: Vec<usize>,
-) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-    use crate::design::{Additive, Cr, DesignStrategy, TermSpec};
-    use crate::family::ocat_identity;
-    use crate::inner::{CholeskySolver, OcatInner, PirlsOpts};
-    use crate::traits::InnerSolver;
-    use ndarray::Array1;
-    use std::marker::PhantomData;
-
-    let _ = Cr { k: 0 };
-    let y_arr: Array1<f64> = y.as_array().to_owned();
-    let x_view: ArrayView2<f64> = x.as_array();
-    let theta_arr: Array1<f64> = theta.as_array().to_owned();
-
-    let terms: Vec<TermSpec> = k_per_term
-        .iter()
-        .enumerate()
-        .map(|(i, &k)| TermSpec::Cr {
-            col: i,
-            k,
-            pc: None,
-            by: None,
-        })
-        .collect();
-    let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
-    let n_terms = prep.s_list.len();
-    let rho_slice: Array1<f64> = theta_arr.slice(ndarray::s![..n_terms]).to_owned();
-    let thresholds: Array1<f64> = if theta_arr.len() > n_terms {
-        theta_arr.slice(ndarray::s![n_terms..]).to_owned()
-    } else {
-        Array1::zeros(n_cats.saturating_sub(2))
-    };
-    let family = ocat_identity(thresholds, n_cats);
-    let inner = OcatInner::<CholeskySolver> {
-        x_design: prep.x_design.clone(),
-        y: y_arr.clone(),
-        prior_weights: None,
-        s_list: prep.s_list.clone().into(),
-        family,
-        opts: PirlsOpts::default(),
-        _solver: PhantomData,
-    };
-    let fit = inner.fit(&rho_slice).map_err(map_err)?;
-
-    // Decompose the score components per
-    // `reml/ocat_joint.rs::reml_criterion_ocat_proper`. Apply the
-    // family's mgcv-style rank adjustment (ocat: -1) at the
-    // `Σ rank·log λ` term so the diagnostic matches what the
-    // outer-Newton score path actually uses.
-    let mut bsb_total = 0.0_f64;
-    let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
-    let rank_adj = {
-        use crate::traits::Loss;
-        crate::family::OcatLoss::new(Array1::zeros(n_cats.saturating_sub(2)), n_cats)
-            .score_rank_adjustment()
-    };
-    for j in 0..n_terms {
-        let s_beta = prep.s_list[j].dot(&fit.beta);
-        let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
-        bsb_per_term.push(bsb_j);
-        let lambda_j = rho_slice[j].exp();
-        bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = ((prep.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
-    }
-    let dp = fit.deviance + bsb_total;
-    let log_det_h = fit.log_det_a();
-    let mp = prep.mp;
-    let two_pi_ln = (2.0_f64 * std::f64::consts::PI).ln();
-    let score = dp / 2.0 + 0.5 * log_det_h - 0.5 * log_det_lambda_s - 0.5 * (mp as f64) * two_pi_ln;
-
-    // Reuse the same envelope ρ-gradient helper the outer Newton uses,
-    // so the diagnostic and the optimiser stay byte-equivalent (DRY).
-    use crate::score::{FixedAtOneProfile, OcatInnerBuilder, ShapeAwareEnvelopeScore};
-    use crate::traits::CoordsKind;
-    // Need per-term tr(H⁻¹S_j) too, which trace_a_inv computes for us.
-    let mut tr_hinv_s_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    for j in 0..n_terms {
-        tr_hinv_s_per_term.push(fit.trace_a_inv(prep.s_list[j].view()));
-    }
-    let score_holder = ShapeAwareEnvelopeScore::<
-        crate::family::OcatLoss,
-        crate::family::IdentityLink,
-        crate::family::OcatVariance,
-        OcatInnerBuilder,
-        FixedAtOneProfile,
-        CholeskySolver,
-    > {
-        x_design: prep.x_design.clone(),
-        y: y_arr.clone(),
-        prior_weights: None,
-        s_list: prep.s_list.clone().into(),
-        s_blocks: Default::default(),
-        family_base: crate::family::ocat_identity(Array1::zeros(n_cats.saturating_sub(2)), n_cats),
-        rank_s_list: prep.rank_s_list.clone(),
-        mp: prep.mp,
-        log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
-        coords: CoordsKind::Identity,
-        pirls_opts: PirlsOpts::default(),
-        inner_builder: OcatInnerBuilder,
-        profile: FixedAtOneProfile,
-        _solver: PhantomData,
-        accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
-        stats: crate::stats::FitStats::new(),
-    };
-    let family_ocat = crate::family::ocat_identity(
-        {
-            let mut a = Array1::<f64>::zeros(n_cats.saturating_sub(2));
-            for k in 0..n_cats.saturating_sub(2) {
-                a[k] = theta_arr[n_terms + k];
-            }
-            a
-        },
-        n_cats,
-    );
-    let rho_vec = rho_slice.to_vec();
-    let grad_rho = score_holder.compute_rho_envelope_gradient(
-        &fit,
-        &family_ocat,
-        &rho_vec,
-        &bsb_per_term,
-        &tr_hinv_s_per_term,
-        1.0,
-        None,
-    );
-
-    let dict = pyo3::types::PyDict::new(py);
-    dict.set_item("score", score)?;
-    dict.set_item("beta", fit.beta.into_pyarray(py))?;
-    dict.set_item("eta", fit.eta.into_pyarray(py))?;
-    dict.set_item("deviance", fit.deviance)?;
-    dict.set_item("bsb_total", bsb_total)?;
-    dict.set_item("bsb_per_term", bsb_per_term)?;
-    dict.set_item("log_det_h", log_det_h)?;
-    dict.set_item("log_det_lambda_s", log_det_lambda_s)?;
-    dict.set_item("mp", mp)?;
-    dict.set_item("iters", fit.iterations)?;
-    dict.set_item("converged", fit.converged)?;
-    dict.set_item("grad_rho", grad_rho)?;
-    Ok(dict)
-}
 
 pub(super) fn tweedie<'py>(
     py: Python<'py>,
@@ -187,6 +40,7 @@ pub(super) fn tweedie<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     if theta_arr.len() != n_terms + 2 {
@@ -228,21 +82,18 @@ pub(super) fn tweedie<'py>(
 
     // Score decomposition — mirrors `score/shape_aware.rs::score_value`
     // for Tweedie/OwnedByLossProfile. Apply the family's mgcv-style
-    // rank adjustment so the diagnostic matches the outer-Newton
-    // path. Tweedie's default `score_rank_adjustment() = 0`; the
-    // typed hook lets future families override.
-    let rank_adj = family.loss.score_rank_adjustment();
     let mut bsb_total = 0.0_f64;
     let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
+    let log_det_lambda_s = PenaltyLogDet::of(&prep)
+        .eval(&rho_slice)
+        .map_err(map_err)?
+        .value;
     for j in 0..n_terms {
         let s_beta = prep.s_list[j].dot(&fit.beta);
         let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
         bsb_per_term.push(bsb_j);
         let lambda_j = rho_slice[j].exp();
         bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = ((prep.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
     }
     let dp = fit.deviance + bsb_total;
     let log_det_h = fit.log_det_a();
@@ -311,6 +162,7 @@ pub(super) fn scat<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     if theta_arr.len() != n_terms + 2 {
@@ -350,21 +202,18 @@ pub(super) fn scat<'py>(
 
     // Score decomposition — mirrors `score/shape_aware.rs::score_value`
     // for TDist/FixedAtOneProfile. Apply the family's mgcv-style
-    // rank adjustment so the diagnostic matches the outer-Newton path.
-    // TDist's default `score_rank_adjustment() = 0`; the typed hook
-    // lets future families override.
-    let rank_adj = family.loss.score_rank_adjustment();
     let mut bsb_total = 0.0_f64;
     let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
+    let log_det_lambda_s = PenaltyLogDet::of(&prep)
+        .eval(&rho_slice)
+        .map_err(map_err)?
+        .value;
     for j in 0..n_terms {
         let s_beta = prep.s_list[j].dot(&fit.beta);
         let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
         bsb_per_term.push(bsb_j);
         let lambda_j = rho_slice[j].exp();
         bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = ((prep.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
     }
     let dp = fit.deviance + bsb_total;
     // Same `log|H|` precedence as `ShapeAwareEnvelopeScore` — this
@@ -424,9 +273,8 @@ pub(super) fn scat<'py>(
             s_list: prep.s_list.clone().into(),
             s_blocks: Default::default(),
             family_base: tdist_identity(5.0, 1.0),
-            rank_s_list: prep.rank_s_list.clone(),
+            log_det_s: PenaltyLogDet::of(&prep),
             mp: prep.mp,
-            log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
             coords: CoordsKind::Identity,
             pirls_opts: PirlsOpts {
                 dev_rel_tol: family.loss.pirls_dev_rel_tol(),
@@ -436,7 +284,8 @@ pub(super) fn scat<'py>(
             profile: FixedAtOneProfile,
             _solver: PhantomData,
             accepted_state: std::cell::RefCell::new(None),
-            last_eta: std::cell::RefCell::new(None),
+            last_fit: std::cell::RefCell::new(None),
+            accepted_fit: std::cell::RefCell::new(None),
             stats: crate::stats::FitStats::new(),
         };
         holder.value_and_grad(&theta_arr).map(|(_v, g)| g.to_vec())
@@ -496,6 +345,7 @@ pub(super) fn negbin<'py>(
             by: None,
         })
         .collect();
+    check_response(x_view.nrows(), y_arr.view(), None).map_err(map_err)?;
     let prep = Additive { terms }.prepare(x_view).map_err(map_err)?;
     let n_terms = prep.s_list.len();
     if theta_arr.len() != n_terms + 1 {
@@ -535,23 +385,18 @@ pub(super) fn negbin<'py>(
     let fit = inner.fit(&rho_slice).map_err(map_err)?;
 
     // Score decomposition — mirrors `score/shape_aware.rs::score_value`
-    // for NegBin/FixedAtOneProfile. Apply the family's mgcv-style rank
-    // adjustment so the diagnostic matches the outer-Newton path.
-    // NegBin's `score_rank_adjustment()` is family-overridable; the
-    // typed hook lets the value flow through both the score body and
-    // this diagnostic by construction.
-    let rank_adj = family.loss.score_rank_adjustment();
     let mut bsb_total = 0.0_f64;
     let mut bsb_per_term: Vec<f64> = Vec::with_capacity(n_terms);
-    let mut log_det_lambda_s = 0.0_f64;
+    let log_det_lambda_s = PenaltyLogDet::of(&prep)
+        .eval(&rho_slice)
+        .map_err(map_err)?
+        .value;
     for j in 0..n_terms {
         let s_beta = prep.s_list[j].dot(&fit.beta);
         let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
         bsb_per_term.push(bsb_j);
         let lambda_j = rho_slice[j].exp();
         bsb_total += lambda_j * bsb_j;
-        let adj_rank_j = ((prep.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
-        log_det_lambda_s += adj_rank_j * rho_slice[j] + prep.log_pseudo_det_s_list[j];
     }
     let dp = fit.deviance + bsb_total;
     // log|H| — `fit.log_det_a()` returns the Fisher-W A's log|det|

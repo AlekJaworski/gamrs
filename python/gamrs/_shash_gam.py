@@ -146,10 +146,6 @@ def fit_shash(
     """
     x2d, cols = to_2d_with_columns(X, None)
     y_arr = to_1d_array(y, name="y")
-    if x2d.shape[0] != y_arr.shape[0]:
-        raise ValueError(
-            f"X has {x2d.shape[0]} rows but y has {y_arr.shape[0]} elements"
-        )
     x_c = np.ascontiguousarray(x2d, dtype=np.float64)
     y_c = np.ascontiguousarray(y_arr, dtype=np.float64)
 

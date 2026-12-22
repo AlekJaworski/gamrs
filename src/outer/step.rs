@@ -181,7 +181,7 @@ pub(super) fn mgcv_newton_direction(
 /// FD-confirmed gradient of 5.6e-2. 200 iterations of crawl, then `NotConverged`
 /// threw the fit away. With the projection: 29 iterations, converged, at a score
 /// 5.5e-5 lower than where the crawl ran out of budget.
-pub(super) fn project_onto_box(
+pub(crate) fn project_onto_box(
     step: &Array1<f64>,
     theta: &Array1<f64>,
     bnds: Option<&Vec<(f64, f64)>>,
@@ -374,137 +374,20 @@ pub(super) fn clamp_to_box(mut t: Array1<f64>, bnds: Option<&Vec<(f64, f64)>>) -
     t
 }
 
-/// Whether a standing point at which no trial step improved the score should be
-/// reported as converged. Four independent cases, any of which suffices:
-///
-/// - **(a) interior minimum** — `|g|_∞` small on the score scale. A
-///   double-precision FD Hessian on a flat region cannot produce a
-///   strictly-decreasing trial even when the gradient says the optimiser has
-///   arrived. See [`relaxed_grad_converged`].
-/// - **(b) strict box KKT** — the UNCONSTRAINED Newton step pushed outside the
-///   box on every axis where it moved at all, so all movement was clamped away.
-///   This reads `raw_step`, before [`project_onto_box`], precisely because the
-///   question is what the unconstrained step wanted.
-/// - **(c) projected-gradient KKT** — the general box-constrained condition:
-///   axes at an active bound with their gradient pointing outward are blocked, so
-///   they are dropped before the norm is measured. Covers ocat's saturating-θ
-///   ridge. A tier looser than (a) because FD gradients near a box face are
-///   noisier — the active-bound axis acts as a non-smooth jump in the stencil
-///   that bleeds into nearby axes.
-/// - **(d) rank-deficient KKT** — the analogue at outer level of mgcv `gam.fit5`
-///   step 4 ("at convergence test fundamental rank on balanced version of
-///   penalized Hessian"). Eigendecompose `H`, take the working subspace
-///   (eigenvalues above `max|λ|·ε^0.7`), and project `g` onto it. If that is
-///   small, all the gradient mass lies along a null direction — the score is flat
-///   there and no step can make progress. The canonical ocat failure mode.
-pub(super) fn step_failure_is_convergence(
-    theta: &Array1<f64>,
+/// Whether a point at which no trial step lowered the score is converged: by
+/// the quadratic model, the step that was tried, already projected onto the
+/// box and capped, would lower the score by no more than the score-change
+/// tolerance. Axes blocked at a bound were zeroed by the projection, so they
+/// count for nothing.
+pub(crate) fn nothing_left_to_gain(
     g: &Array1<f64>,
     h: &Array2<f64>,
-    raw_step: &Array1<f64>,
-    bnds: Option<&Vec<(f64, f64)>>,
+    step: &Array1<f64>,
     v: f64,
-    grad_norm: f64,
+    reml_tol: f64,
 ) -> bool {
-    relaxed_grad_converged(grad_norm, v)
-        || kkt_at_boundary(theta, raw_step, bnds)
-        || projected_grad_small(theta, g, bnds, v)
-        || rank_deficient_grad_small(g, h, v)
-}
-
-/// Case (b) of [`step_failure_is_convergence`]. Vacuously false when the raw step
-/// is ~0 everywhere — case (a) covers that.
-fn kkt_at_boundary(
-    theta: &Array1<f64>,
-    raw_step: &Array1<f64>,
-    bnds: Option<&Vec<(f64, f64)>>,
-) -> bool {
-    let Some(bnds) = bnds else { return false };
-    let mut any_movement = false;
-    let mut all_blocked = true;
-    for (i, &(lo, hi)) in bnds.iter().enumerate() {
-        if i >= raw_step.len() {
-            continue;
-        }
-        let si = raw_step[i];
-        // Only count "real" movement; tiny si is noise.
-        if si.abs() > AT_BOUND_EPS * theta[i].abs().max(1.0) {
-            any_movement = true;
-            let pushes_out =
-                (at_upper(theta[i], hi) && si > 0.0) || (at_lower(theta[i], lo) && si < 0.0);
-            if !pushes_out {
-                all_blocked = false;
-            }
-        }
-    }
-    any_movement && all_blocked
-}
-
-/// Case (c) of [`step_failure_is_convergence`]. Only fires when at least one axis
-/// actually sits at a bound — otherwise case (a) is the right test.
-fn projected_grad_small(
-    theta: &Array1<f64>,
-    g: &Array1<f64>,
-    bnds: Option<&Vec<(f64, f64)>>,
-    v: f64,
-) -> bool {
-    let Some(bnds) = bnds else { return false };
-    let mut any_at_bound = false;
-    let mut proj = 0.0_f64;
-    for (i, &gi) in g.iter().enumerate() {
-        let (lo, hi) = bnds
-            .get(i)
-            .copied()
-            .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
-        // A looser "at bound" test than elsewhere: this asks whether the FD
-        // gradient is contaminated by the face, which happens before the axis is
-        // exactly on it.
-        let at_lo = (theta[i] - lo).abs() <= 1e-9 * theta[i].abs().max(1.0);
-        let at_hi = (hi - theta[i]).abs() <= 1e-9 * theta[i].abs().max(1.0);
-        if at_lo || at_hi {
-            any_at_bound = true;
-        }
-        let blocked = (at_hi && gi < 0.0) || (at_lo && gi > 0.0);
-        if !blocked {
-            proj = proj.max(gi.abs());
-        }
-    }
-    any_at_bound && proj < 1e-1 * (v.abs() + 1.0)
-}
-
-/// Case (d) of [`step_failure_is_convergence`].
-fn rank_deficient_grad_small(g: &Array1<f64>, h: &Array2<f64>, v: f64) -> bool {
-    // The FD asymmetry is small enough that eigh on the lower triangle is fine.
-    let Ok((eigs, vecs)) = h.eigh(UPLO::Lower) else {
-        return false;
-    };
-    let max_abs = eigs.iter().fold(0.0_f64, |a, &b| a.max(b.abs()));
-    let null_thresh = max_abs * f64::EPSILON.powf(0.7); // ~1.5e-11 of max
-    let mut proj_max = 0.0_f64;
-    for k in 0..g.len() {
-        if eigs[k].abs() <= null_thresh {
-            continue;
-        }
-        let uk = vecs.column(k);
-        let utg: f64 = uk.iter().zip(g.iter()).map(|(a, b)| a * b).sum();
-        proj_max = proj_max.max(utg.abs());
-    }
-    // Only when the Hessian is ACTUALLY rank-deficient — otherwise case (a)
-    // covers it. Same tier-looser threshold as case (c).
-    let has_null = eigs.iter().any(|&e| e.abs() <= null_thresh);
-    has_null && proj_max < 1e-1 * (v.abs() + 1.0)
-}
-
-/// The relaxed, score-relative gradient bar the step-failure exit has always used
-/// to call an interior minimum: `|g|_∞ < 1e-3·(|score| + 1)`. Looser than
-/// `grad_tol` by design — a double-precision FD Hessian on a flat region cannot
-/// produce a strictly-decreasing trial even when the gradient says the optimiser
-/// has arrived. For scale: mgcv's own gradient test is `5·conv.tol·score.scale`
-/// (`gam.fit3.r:1644`), i.e. 5e-6·score_scale, so this bar is 200x looser than
-/// mgcv's and reaching it is a weak claim — which is why it decides a FLAG rather
-/// than an error.
-pub(super) fn relaxed_grad_converged(grad_norm: f64, v: f64) -> bool {
-    grad_norm < 1e-3 * (v.abs() + 1.0)
+    let gain = -(g.dot(step) + 0.5 * step.dot(&h.dot(step)));
+    gain <= reml_tol * v.abs().max(1.0)
 }
 
 fn at_upper(theta_i: f64, hi: f64) -> bool {

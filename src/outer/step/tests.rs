@@ -262,41 +262,28 @@ fn cap_step_preserves_direction() {
     );
 }
 
-/// The step-failure exit must call a blocked bound converged: the gradient is
-/// large but points out of the box, so no feasible step can use it.
+/// A blocked bound leaves nothing to gain however large its gradient: the
+/// projection has zeroed that axis.
 #[test]
-fn step_failure_at_a_blocked_bound_is_convergence() {
+fn a_failed_step_at_a_blocked_bound_is_convergence() {
     let theta = array![8.7, 10.0];
     let g = array![1e-9, -0.5];
     let h = array![[0.1, 0.0], [0.0, 1e-6]];
-    let raw = array![1e-9, 3.0];
     let bnds = vec![(-50.0, 50.0), (-10.0, 10.0)];
-    assert!(step_failure_is_convergence(
-        &theta,
-        &g,
-        &h,
-        &raw,
-        Some(&bnds),
-        70.0,
-        0.5
-    ));
+    let step = project_onto_box(&array![-1e-8, 3.0], &theta, Some(&bnds));
+    assert!(nothing_left_to_gain(&g, &h, &step, 70.0, 1e-7));
 }
 
 #[test]
-fn step_failure_with_a_live_interior_gradient_is_not_convergence() {
-    let theta = array![0.0, 0.0];
+fn a_failed_step_the_model_says_would_gain_is_not_convergence() {
     let g = array![5.0, 0.0];
     let h = array![[1.0, 0.0], [0.0, 1.0]];
-    let raw = array![-5.0, 0.0];
-    let bnds = vec![(-50.0, 50.0), (-50.0, 50.0)];
-    assert!(!step_failure_is_convergence(
-        &theta,
+    assert!(!nothing_left_to_gain(
         &g,
         &h,
-        &raw,
-        Some(&bnds),
+        &array![-5.0, 0.0],
         70.0,
-        5.0
+        1e-7
     ));
 }
 

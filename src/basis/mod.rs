@@ -8,8 +8,10 @@ pub mod bspline;
 pub mod cr;
 pub mod re;
 pub mod tensor;
+pub mod thin_plate;
 
 pub use bspline::BsBasis;
 pub use cr::CrSpline;
 pub use re::RandomEffectsBasis;
 pub use tensor::TensorProductBasis;
+pub use thin_plate::ThinPlateSpline;

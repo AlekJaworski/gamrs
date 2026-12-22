@@ -10,7 +10,7 @@ from typing import Any, Optional, Sequence, Union
 import numpy as np
 
 from ._fitter_terms import ArrayLike
-from ._low_level import CrStableTerm, ParametricTerm, ReTerm, ScTerm, TeScTerm, TeTerm, Term
+from ._low_level import CrStableTerm, ParametricTerm, ReTerm, ScTerm, TeScTerm, TeTerm, Term, TpsTerm
 from ._stubs import GamSummary
 
 
@@ -99,12 +99,14 @@ class GamAttributes:
         fitted = self._fitted
         if fitted is None or getattr(fitted, "converged", True):
             return
+        reason = getattr(fitted, "stop_reason", None) or "stopped"
         warnings.warn(
-            "the outer optimiser did not reach its gradient tolerance after "
-            f"{getattr(fitted, 'n_iters', 'the maximum')} iterations; the fit is "
-            "returned as it stands (mgcv warns in the same situation rather than "
-            "failing). Check `converged_` and `n_iters_`, and treat lambda_ / edf "
-            "on any near-flat term as a stopping point rather than an estimate.",
+            f"the smoothing-parameter search ended ({reason}) after "
+            f"{getattr(fitted, 'n_iters', 'the maximum')} iterations where the REML "
+            "could still fall; the fit is returned as it stands (mgcv warns in the "
+            "same situation rather than failing). Check `stop_reason_` and "
+            "`outer_grad_norm_`, and treat lambda_ / edf on any near-flat term as a "
+            "stopping point rather than an estimate.",
             UserWarning,
             stacklevel=3,
         )
@@ -176,6 +178,19 @@ class GamAttributes:
         return bool(self._require_fitted().converged)
 
     @property
+    def stop_reason_(self) -> Optional[str]:
+        """Why the smoothing-parameter search stopped, in mgcv's words:
+        ``"full convergence"``, ``"step failed"`` or ``"iteration limit
+        reached"``. ``None`` on a loaded model, which does not keep it."""
+        return self._require_fitted().stop_reason
+
+    @property
+    def outer_grad_norm_(self) -> Optional[float]:
+        """Largest |∂REML/∂θ| where the search stopped, on the REML
+        score's own scale. ``None`` on a loaded model."""
+        return self._require_fitted().outer_grad_norm
+
+    @property
     def n_iters_(self) -> int:
         return int(self._require_fitted().n_iters)
 
@@ -226,6 +241,7 @@ class GamAttributes:
                     "te_sc" if isinstance(t, TeScTerm) else
                     "sc" if isinstance(t, ScTerm) else
                     "re" if isinstance(t, ReTerm) else
+                    "tp" if isinstance(t, TpsTerm) else
                     "cr_stable" if isinstance(t, CrStableTerm) else "cr"
                     for t in self.terms
                 ],

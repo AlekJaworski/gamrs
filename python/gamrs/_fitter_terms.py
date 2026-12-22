@@ -10,6 +10,7 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
+from . import _gamrs_native
 from ._low_level import (
     CrTerm,
     CrStableTerm,
@@ -22,6 +23,8 @@ from ._low_level import (
     Term,
     TiTerm,
     TpsTerm,
+    _term_to_tuple,
+    tps_k,
 )
 
 
@@ -150,9 +153,29 @@ def _resolve_term_cols(term: Term, col_names: Sequence[str]) -> Term:
     )
 
 
+def check_inputs(
+    x: np.ndarray,
+    y: np.ndarray,
+    weights: Optional[np.ndarray],
+    cols: Sequence[str],
+    terms: Optional[Sequence[Term]],
+) -> None:
+    """Raise on data the engine would refuse; ``terms=None`` reads every
+    column. Asking before the fit lets the message give the column's name, and
+    the caller's row even when a fold or a dropped column moves it."""
+    if _gamrs_native.check_response(x, y, weights):
+        return
+    read: list[Term] = (
+        [ParametricTerm(i) for i in range(len(cols))] if terms is None
+        else [_resolve_term_cols(t, cols) for t in terms]
+    )
+    _gamrs_native.check_columns(x, [_term_to_tuple(t) for t in read], [str(c) for c in cols])
+
+
 def _term_ks(term_objs: Sequence[Term]) -> list[int]:
     return [
         t.k if isinstance(t, (CrTerm, CrStableTerm, ScTerm)) else
+        tps_k(t) if isinstance(t, TpsTerm) else
         (t.k[0] * t.k[1] if isinstance(t, (TeTerm, TeScTerm)) else 0)
         for t in term_objs
     ]
@@ -179,9 +202,9 @@ def _term_label(t: Term, cols: Sequence[str]) -> str:
 def _n_penalties(t: Term, select: bool) -> int:
     """Smoothing parameters a term gets: one per margin, plus ``select``'s
     null-space penalty on terms whose penalty leaves directions free (a
-    random effect's and gamrs's thin-plate penalty are full rank)."""
+    random effect's is full rank)."""
     n = len(t.cols) if isinstance(t, (TeTerm, TeScTerm, TeMultiTerm, TiTerm)) else 1
-    return n + int(select and not isinstance(t, (ReTerm, TpsTerm)))
+    return n + int(select and not isinstance(t, ReTerm))
 
 
 class GamTerms:

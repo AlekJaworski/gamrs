@@ -28,6 +28,12 @@ impl CrSpline {
                 k
             )));
         }
+        if knots[0] == knots[k - 1] {
+            return Err(GamrsError::InvalidParameter(format!(
+                "a CR smooth needs a column that varies; every value here is {}",
+                knots[0]
+            )));
+        }
         // Knots must be strictly increasing. NaN-bearing inputs also fail
         // this check via `partial_cmp` returning None, mapped to the same
         // error string.

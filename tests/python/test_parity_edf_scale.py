@@ -82,8 +82,8 @@ def test_ocat_theta_is_mgcv_cut_points():
     g = gamrs.Gam(
         family="ocat", r=4, terms=[gamrs.CrTerm(0, k=int(k[0])), gamrs.CrTerm(1, k=int(k[1]))]
     ).fit(np.asarray(fx["inputs"]["x_train"], dtype=np.float64), y_train(fx))
-    # The fixture's theta is mgcv's getTheta(TRUE); the ocat fit itself agrees to ~2e-3.
-    np.testing.assert_allclose(g.theta_, fx["mgcv_output"]["theta"], rtol=5e-3)
+    # The fixture's theta is mgcv's getTheta(TRUE).
+    np.testing.assert_allclose(g.theta_, fx["mgcv_output"]["theta"], rtol=1e-6)
     np.testing.assert_array_equal(g.ocat_theta_, g.shape_params_)
 
 

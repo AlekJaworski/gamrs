@@ -34,7 +34,10 @@ pub(crate) fn err_param(r: ArrayView1<f64>, d: f64, tau: f64) -> Result<f64> {
     let qhat = shash_qf(qu, &par);
     let lf0 = DENSITY.l0(qhat, par[0], par[1], par[2], par[3]);
     // d f/dx = −d f/dμ, and |f'| = |d log f/dx|·f.
-    let lf1 = DENSITY.l1(qhat, par[0], par[1], par[2], par[3])[0].abs().ln() + lf0;
+    let lf1 = DENSITY.l1(qhat, par[0], par[1], par[2], par[3])[0]
+        .abs()
+        .ln()
+        + lf0;
     let n = r.len() as f64;
     let pi4 = std::f64::consts::PI.powi(4);
     let h = (d * 9.0 / (n * pi4)).cbrt() * (lf0 / 3.0 - 2.0 * lf1 / 3.0).exp();
@@ -62,7 +65,10 @@ pub(crate) fn fit_shash(r: ArrayView1<f64>) -> Result<[f64; 4]> {
         reml_tol: 0.0,
         ..NewtonOpts::default()
     });
-    let fit = solver.minimize(&ShashMle { r }, Array1::from_vec(vec![mean, sd.ln(), 0.0, 0.0]))?;
+    let fit = solver.minimize(
+        &ShashMle { r },
+        Array1::from_vec(vec![mean, sd.ln(), 0.0, 0.0]),
+    )?;
     let t = fit.theta;
     if t.iter().all(|v| v.is_finite()) {
         Ok([t[0], t[1], t[2], t[3]])
@@ -88,7 +94,9 @@ pub(crate) fn shash_mode(par: &[f64; 4]) -> Result<f64> {
         tol: 1e-10,
         a_tol: 0.0,
     };
-    Ok(brent.minimize(&NegLogDensity { par: *par }, Array1::zeros(1))?.theta[0])
+    Ok(brent
+        .minimize(&NegLogDensity { par: *par }, Array1::zeros(1))?
+        .theta[0])
 }
 
 /// The SHASH negative log-likelihood of `r` over `(μ, τ, ε, φ)`.

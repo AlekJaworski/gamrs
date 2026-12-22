@@ -9,7 +9,7 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use ndarray_linalg::InverseC;
 
-use crate::design::{shared_coef_groups, DesignStrategy, PreparedDesign};
+use crate::design::{penalised_terms, DesignStrategy, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::fit::gaussian::fit_gaussian_from_prep_with;
 use crate::fit::{LambdaInit, MgcvInit};
@@ -72,9 +72,19 @@ pub(crate) fn fit_pilot<D: DesignStrategy>(
         QgamPilot::Reml => {
             let outer = MgcvNewton::default();
             let f = crate::fit::fit_identifiable(design.prepare(x)?, None, |p| {
-                fit_gaussian_from_prep_with::<CholeskySolver, _>(p, x, y_std.view(), prior_weights, Some(&outer))
+                fit_gaussian_from_prep_with::<CholeskySolver, _>(
+                    p,
+                    x,
+                    y_std.view(),
+                    prior_weights,
+                    Some(&outer),
+                )
             })?;
-            Pilot { beta: f.beta, scale: f.scale, edf_per_term: f.edf_per_term }
+            Pilot {
+                beta: f.beta,
+                scale: f.scale,
+                edf_per_term: f.edf_per_term,
+            }
         }
         QgamPilot::Gcv => gcv_pilot(prep, y_std.view(), prior_weights)?,
     };
@@ -96,15 +106,18 @@ fn gcv_pilot<'a>(
     let rho0 = MgcvInit { weights }.init(y, &prep.x_design, &prep.s_list);
     let outer = Magic::default().minimize(&score, rho0)?;
     let at = score.solve(&outer.theta)?;
-    let groups = shared_coef_groups(&prep.s_list, &vec![0; prep.s_list.len()]);
-    let edf_per_term = groups
-        .iter()
-        .map(|g| {
-            let pen: f64 = g.penalties.iter().map(|&j| at.trace_b_sj(j)).sum();
-            g.coefs.len() as f64 - pen
+    let edf_per_term = penalised_terms(&prep.s_cols)
+        .into_iter()
+        .map(|(penalties, cols)| {
+            let pen: f64 = penalties.map(|j| at.trace_b_sj(j)).sum();
+            cols.len() as f64 - pen
         })
         .collect();
-    Ok(Pilot { beta: at.beta, scale: at.dev / (score.n - at.tau), edf_per_term })
+    Ok(Pilot {
+        beta: at.beta,
+        scale: at.dev / (score.n - at.tau),
+        edf_per_term,
+    })
 }
 
 /// mgcv's GCV score of a Gaussian identity fit, `V(ρ) = n·D/(n − τ)²` with
@@ -154,23 +167,39 @@ impl<'a> GaussianGcv<'a> {
         let (xtx, xty, n) = match w {
             Some(w) => {
                 let wx = x * &w.insert_axis(ndarray::Axis(1));
-                (wx.t().dot(x), wx.t().dot(&y), w.iter().filter(|&&v| v != 0.0).count())
+                (
+                    wx.t().dot(x),
+                    wx.t().dot(&y),
+                    w.iter().filter(|&&v| v != 0.0).count(),
+                )
             }
             None => (x.t().dot(x), x.t().dot(&y), y.len()),
         };
-        Self { x, y, w: w.map(|w| w.to_owned()), xtx, xty, s_list, n: n as f64 }
+        Self {
+            x,
+            y,
+            w: w.map(|w| w.to_owned()),
+            xtx,
+            xty,
+            s_list,
+            n: n as f64,
+        }
     }
 
     fn solve(&self, rho: &Array1<f64>) -> Result<GcvAt> {
-        let s_lam: Vec<Array2<f64>> =
-            self.s_list.iter().zip(rho).map(|(s, &r)| s * r.exp()).collect();
+        let s_lam: Vec<Array2<f64>> = self
+            .s_list
+            .iter()
+            .zip(rho)
+            .map(|(s, &r)| s * r.exp())
+            .collect();
         let mut a = self.xtx.clone();
         for s in &s_lam {
             a += s;
         }
-        let b = a
-            .invc()
-            .map_err(|e| GamrsError::SingularSystem(format!("GCV pilot: X'X + S not positive definite ({e})")))?;
+        let b = a.invc().map_err(|e| {
+            GamrsError::SingularSystem(format!("GCV pilot: X'X + S not positive definite ({e})"))
+        })?;
         let beta = b.dot(&self.xty);
         let r = &self.y - &self.x.dot(&beta);
         let dev = match &self.w {
@@ -178,7 +207,13 @@ impl<'a> GaussianGcv<'a> {
             None => r.dot(&r),
         };
         let tau = (&b * &self.xtx).sum();
-        Ok(GcvAt { beta, dev, tau, b, s_lam })
+        Ok(GcvAt {
+            beta,
+            dev,
+            tau,
+            b,
+            s_lam,
+        })
     }
 
     fn eval(&self, rho: &Array1<f64>, order: usize) -> Result<(f64, Array1<f64>, Array2<f64>)> {
@@ -199,7 +234,10 @@ impl<'a> GaussianGcv<'a> {
         // Mⱼ = A⁻¹λⱼSⱼ, bⱼ = Mⱼβ̂ = −∂β̂/∂ρⱼ, G = A⁻¹X'WX; X'W(y − Xβ̂) = Sβ̂.
         let mm: Vec<Array2<f64>> = at.s_lam.iter().map(|s| at.b.dot(s)).collect();
         let bj: Vec<Array1<f64>> = mm.iter().map(|mj| mj.dot(&at.beta)).collect();
-        let s_beta = at.s_lam.iter().fold(Array1::zeros(at.beta.len()), |acc, s| acc + s.dot(&at.beta));
+        let s_beta = at
+            .s_lam
+            .iter()
+            .fold(Array1::zeros(at.beta.len()), |acc, s| acc + s.dot(&at.beta));
         let g = at.b.dot(&self.xtx);
         let tr = |p: &Array2<f64>, q: &Array2<f64>| (p * &q.t()).sum(); // tr(PQ)
         let mg: Vec<Array2<f64>> = mm.iter().map(|mj| mj.dot(&g)).collect();

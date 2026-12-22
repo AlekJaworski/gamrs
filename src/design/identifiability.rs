@@ -174,6 +174,12 @@ pub(crate) fn without_columns(prep: PreparedDesign, dropped: &[usize]) -> Result
         s_list.push(reduced);
     }
     let mp = super::penalty_null_space_dim(keep.len(), &s_list, &rank_s_list);
+    let kept_before = |i: usize| keep.partition_point(|&k| k < i);
+    let s_cols = prep
+        .s_cols
+        .iter()
+        .map(|&(a, b)| (kept_before(a), kept_before(b)))
+        .collect();
     Ok(PreparedDesign {
         x_design: prep
             .x_design
@@ -182,6 +188,7 @@ pub(crate) fn without_columns(prep: PreparedDesign, dropped: &[usize]) -> Result
             .into_owned()
             .into(),
         s_list,
+        s_cols,
         rank_s_list,
         log_pseudo_det_s_list,
         mp,

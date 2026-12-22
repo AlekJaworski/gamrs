@@ -2,7 +2,6 @@
 
 use ndarray::{Array1, Array2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::Bound;
 
@@ -37,7 +36,7 @@ pub(super) fn fit_gaulss<'py>(
         .detach(move || {
             crate::fit::fit_gaulss(mu_specs, sigma_specs, x_owned.view(), y_owned.view(), opts)
         })
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(map_err)?;
     Ok((
         PyFittedGam { inner: fit.loc },
         PyFittedGam { inner: fit.scale },

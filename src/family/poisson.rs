@@ -3,10 +3,8 @@
 //! - Deviance: `D(y, μ) = 2[y log(y/μ) - (y - μ)]` for `y > 0`, `2μ` for `y = 0`.
 //! - Variance: `V(μ) = μ`.
 //! - Dispersion: σ² = 1 (fixed).
-//! - Saturated log-likelihood: we omit the `lgamma(y + 1)` term (constant in
-//!   θ, doesn't affect the λ-optimum or predictions). The reported
-//!   `reml_value` will therefore differ from mgcv's by a y-only constant,
-//!   but fitted β / λ̂ / predictions match.
+//! - Saturated log-likelihood: `y log y − y`, with `−log y!` kept apart in
+//!   `omitted_log_lik`.
 
 use crate::traits::{Loss, VarianceFn};
 
@@ -47,7 +45,7 @@ impl Loss for Poisson {
         }
     }
 
-    /// `ls(y) = y log(y) - y` (omitting `lgamma(y+1)` — constant in θ).
+    /// `ls(y) = y log(y) - y`.
     /// For y=0 the limit is 0. φ is fixed at 1 so the `_scale` arg is moot.
     fn saturated_log_lik(&self, y: f64, _scale: f64) -> f64 {
         if y > 0.0 {
@@ -55,6 +53,31 @@ impl Loss for Poisson {
         } else {
             0.0
         }
+    }
+
+    fn omitted_log_lik(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> f64 {
+        let log_factorial = |y: f64| crate::special::log_gamma(y + 1.0);
+        // Counts repeat, and log-gamma costs far more than adding up weights.
+        let mut weight_of_count = [0.0_f64; 64];
+        let mut total = 0.0;
+        for (i, &y) in y.iter().enumerate() {
+            let w = prior_w.map_or(1.0, |w| w[i]);
+            if y < weight_of_count.len() as f64 && y.fract() == 0.0 {
+                weight_of_count[y as usize] += w;
+            } else {
+                total += w * log_factorial(y);
+            }
+        }
+        for (count, &w) in weight_of_count.iter().enumerate().skip(2) {
+            if w != 0.0 {
+                total += w * log_factorial(count as f64);
+            }
+        }
+        -total
     }
 
     fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
@@ -91,6 +114,12 @@ impl VarianceFn for PoissonVariance {
     }
     fn d_variance(&self, _mu: f64) -> f64 {
         1.0
+    }
+    fn d2_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
     }
 }
 

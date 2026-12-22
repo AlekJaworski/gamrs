@@ -14,7 +14,7 @@
 
 use ndarray::{Array1, Array2};
 
-use crate::error::Result;
+use crate::error::{GamrsError, Result};
 use crate::inner::{GaussianInnerFit, LinearSolver};
 use crate::traits::{shape_pair_index, Link, Loss, VarianceFn};
 
@@ -26,6 +26,7 @@ use super::builder::ShapeInnerBuilder;
 use super::score::{FrozenBetaCtx, ShapeAwareEnvelopeScore};
 
 mod ift;
+mod level2;
 
 impl<L, K, V, B, P, S> ShapeAwareEnvelopeScore<L, K, V, B, P, S>
 where
@@ -45,29 +46,22 @@ where
     /// θ_center → value + gradient. Hessian dispatch then matches the
     /// cheapest correct FD pattern given what the family supplies:
     ///
-    /// 0. **Level-1 + Level-2** derivatives (TDist, Tweedie): closed-form
+    /// 0. **Level-1 + Level-2** derivatives (TDist, Tweedie, Ocat): closed-form
     ///    joint Hessian, no extra PIRLS (`hess_via_ift_level2`).
     /// 1. **Closed-form shape-grad** (`Loss::analytic_shape_score_gradient
     ///    = Some`) without Level-2: partial-freeze FD on the analytic
     ///    gradient — log-λ row re-converges PIRLS (2·M solves); shape rows
     ///    freeze β̂ (0 solves). Total: 1 + 2·M PIRLS.
     /// 2. **Level-1 IFT shape-grad** (`level1_shape_derivatives = Some`):
-    ///    NegBin, scat/TDist, Ocat. The shape gradient is analytic via
+    ///    NegBin. The shape gradient is analytic via
     ///    the IFT path (`analytic_shape_grad_via_ift` at gradient.rs:278),
-    ///    so FD on `compute_value_grad` is FD-on-analytic — no chained-FD
-    ///    noise concern that v0.1's `hess_via_fd_on_value` was guarding
-    ///    against (it predates the IFT analytic shape gradient, added in
-    ///    commit 85946a1). Total: 1 + 2·d PIRLS solves (vs `on_value`'s
-    ///    `1 + 2·d²`). For NegBin d=2 (1-D smooth + 1 shape): 5 vs 9
-    ///    PIRLS. For d=3 (2-D smooth + 1 shape): 7 vs 19 — matches the
+    ///    so FD on `compute_value_grad` is FD-on-analytic. Total: 1 + 2·d
+    ///    PIRLS solves — matches the
     ///    "M-dim Newton + cheap shape-side" PIRLS economy mgcv_rust gets
     ///    in `src/smooth.rs:2383` (analytic ρ-Hessian via
     ///    `reml_hessian_mgcv_exact_ift`) plus `3562-3639` (3-evals 1-D
     ///    profile-θ Newton).
-    /// 3. **No analytic gradient anywhere**: fall back to direct FD on
-    ///    the REML score value. None of gamrs's shipped families hit
-    ///    this branch today — kept as a safety net for hypothetical
-    ///    Loss impls without `level1_shape_derivatives`.
+    /// 3. Neither: an error.
     ///
     /// `Loss::analytic_shape_score_hessian` is an optional override for
     /// the shape×shape block (defaults `None`; currently no gamrs family
@@ -81,6 +75,7 @@ where
             let _t = crate::profile::scoped("fit_inner_at");
             self.fit_inner_at(theta)?
         };
+        self.accepted_fit.replace(self.last_fit.borrow().clone());
         let n_terms = self.s_list.len();
         let rho_slice: Vec<f64> = theta.slice(ndarray::s![..n_terms]).to_vec();
         let newton_tk = self.newton_tk(&fit, &family, &rho_slice);
@@ -133,27 +128,17 @@ where
         // supplies `level1_shape_derivatives` — already cached above.
         let has_ift_shape_grad = n_shape == 0 || level1_cached.is_some();
 
-        // Per-family opt-in: families with `prefers_full_fd_hessian = true`
-        // skip the analytic / partial-FD paths and use full FD on the REML
-        // score value. Ocat takes this route (matching mgcv_rust's
-        // `reml_joint_ocat_finite_diff`) because its ordered-threshold
-        // surface has a near-flat coordinated-shift ridge that the IFT
-        // path's sparse off-diagonal Hessian doesn't stabilise.
         let _t_hess = crate::profile::scoped("hess_dispatch");
         let level2 = match level1_cached.as_ref() {
-            Some(_) if !family.loss.prefers_full_fd_hessian() => {
-                family.loss.level2_shape_derivatives(
-                    self.y.view(),
-                    fit.eta.view(),
-                    self.prior_weights.as_ref().map(|w| w.view()),
-                )
-            }
-            _ => None,
+            Some(_) => family.loss.level2_shape_derivatives(
+                self.y.view(),
+                fit.eta.view(),
+                self.prior_weights.as_ref().map(|w| w.view()),
+            ),
+            None => None,
         };
-        let mut hess = if family.loss.prefers_full_fd_hessian() {
-            self.hess_via_fd_on_value(theta)?
-        } else if let (Some(lv1), Some(lv2)) = (level1_cached.as_ref(), level2.as_ref()) {
-            // Closed-form joint Hessian (mgcv `gdi2`): TDist, Tweedie.
+        let mut hess = if let (Some(lv1), Some(lv2)) = (level1_cached.as_ref(), level2.as_ref()) {
+            // Closed-form joint Hessian (mgcv `gdi2`): TDist, Tweedie, Ocat.
             self.hess_via_ift_level2(
                 theta,
                 &fit,
@@ -169,11 +154,12 @@ where
             self.hess_via_fd_frozen_beta(theta, &fit, &ctx)?
         } else if has_ift_shape_grad {
             // Analytic ρ block + frozen-β FD of the IFT gradient along the
-            // shape axes (NegBin / Ocat: Level-1 only).
+            // shape axes (NegBin: Level-1 only).
             self.hess_via_ift_analytic(theta, &fit, &family, n_shape, &ctx)?
         } else {
-            // Safety-net path: direct FD on REML value.
-            self.hess_via_fd_on_value(theta)?
+            return Err(GamrsError::InvalidParameter(
+                "a family with shape parameters needs their first derivatives".into(),
+            ));
         };
 
         // Optional family-supplied closed-form shape×shape block. Lives
@@ -277,7 +263,7 @@ where
             )
             .unwrap_or(1.0);
         let rho_grad = match &lazy_tk {
-            Some(tk) => self.newton_rho_gradient(tk, &family, &rho_slice, &bsb_per_term, phi),
+            Some(tk) => self.newton_rho_gradient(tk, &rho_slice, &bsb_per_term, phi)?,
             None => {
                 let tr_hinv_s_per_term: Vec<f64> = (self.s_list.iter())
                     .zip(self.penalty_blocks())
@@ -291,7 +277,7 @@ where
                     &tr_hinv_s_per_term,
                     phi,
                     None,
-                )
+                )?
             }
         };
         let mut g_rho = Array1::<f64>::zeros(n_terms);
@@ -359,7 +345,8 @@ where
         };
         let h_rho = {
             let _t = crate::profile::scoped("hess_ift_rho");
-            hess_ift_rho(&ctx)
+            let rho = Array1::from(rho_slice.clone());
+            hess_ift_rho(&ctx) - 0.5 * self.log_det_s.eval(&rho)?.hess
         };
 
         // Capture NoRefresh accepted state — port of mgcv_rust's
@@ -463,70 +450,11 @@ where
         Ok(hess)
     }
 
-    /// Direct central FD of the REML score value (no chained FD through
-    /// the gradient). Mirrors v0.x's `reml_joint_ocat_finite_diff`
-    /// (`src/smooth.rs:622-694`) for families without
-    /// `analytic_shape_score_gradient` (scat / negbin / ocat).
-    ///
-    /// Diagonal: `(s(θ+h·eᵢ) − 2·s(θ) + s(θ−h·eᵢ)) / h²`.
-    /// Off-diagonal: `(s(θ+h·eᵢ+h·eⱼ) − s(θ+h·eᵢ−h·eⱼ)
-    ///               − s(θ−h·eᵢ+h·eⱼ) + s(θ−h·eᵢ−h·eⱼ)) / (4 h²)`.
-    ///
-    /// Cost: `1 + 2d + 2·d(d-1)` score evaluations (each a full PIRLS).
-    /// For d=4 (ocat with 2 smooths) that's 33 PIRLS solves — heavy,
-    /// but matches v0.x exactly and removes the chained-FD noise that
-    /// made gamrs's outer Newton drift on the saturated-λ axis (parity
-    /// report 2026-05-27).
-    fn hess_via_fd_on_value(&self, theta: &Array1<f64>) -> Result<Array2<f64>> {
-        let d = theta.len();
-        let mut h = Array2::<f64>::zeros((d, d));
-        let eps = 1.0e-4;
-        let s0 = self.compute_value(theta)?;
-        // Cache one-axis perturbations — reused for both the diagonal and
-        // each off-diagonal mixed-difference.
-        let mut s_plus = vec![0.0_f64; d];
-        let mut s_minus = vec![0.0_f64; d];
-        for i in 0..d {
-            let mut t_plus = theta.clone();
-            let mut t_minus = theta.clone();
-            t_plus[i] += eps;
-            t_minus[i] -= eps;
-            s_plus[i] = self.compute_value(&t_plus)?;
-            s_minus[i] = self.compute_value(&t_minus)?;
-            h[[i, i]] = (s_plus[i] - 2.0 * s0 + s_minus[i]) / (eps * eps);
-        }
-        // Off-diagonal mixed central differences.
-        for i in 0..d {
-            for j in i + 1..d {
-                let mut t_pp = theta.clone();
-                let mut t_pm = theta.clone();
-                let mut t_mp = theta.clone();
-                let mut t_mm = theta.clone();
-                t_pp[i] += eps;
-                t_pp[j] += eps;
-                t_pm[i] += eps;
-                t_pm[j] -= eps;
-                t_mp[i] -= eps;
-                t_mp[j] += eps;
-                t_mm[i] -= eps;
-                t_mm[j] -= eps;
-                let s_pp = self.compute_value(&t_pp)?;
-                let s_pm = self.compute_value(&t_pm)?;
-                let s_mp = self.compute_value(&t_mp)?;
-                let s_mm = self.compute_value(&t_mm)?;
-                let off = (s_pp - s_pm - s_mp + s_mm) / (4.0 * eps * eps);
-                h[[i, j]] = off;
-                h[[j, i]] = off;
-            }
-        }
-        Ok(h)
-    }
-
     /// Central FD on the gradient with FULL PIRLS re-converge at each
     /// ±h probe. Active for families whose `compute_value_grad` returns
     /// an analytic gradient end-to-end (NegBin / scat / Ocat via the IFT
     /// path at `gradient.rs:278`). Cost: `2·d` PIRLS solves per outer
-    /// Newton iter (vs `hess_via_fd_on_value`'s `1 + 2·d²`). Tweedie
+    /// Newton iter. Tweedie
     /// uses the cheaper `hess_via_fd_frozen_beta` instead (closed-form
     /// shape-grad bypasses the shape-row PIRLS solves entirely).
     ///

@@ -30,6 +30,15 @@ impl Link for IdentityLink {
     fn d_link_dmu(&self, _mu: f64) -> f64 {
         1.0
     }
+    fn d2_link_dmu(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_link_dmu(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d4_link_dmu(&self, _mu: f64) -> f64 {
+        0.0
+    }
     fn is_canonical(&self) -> bool {
         // Identity IS the canonical link for Gaussian.
         true
@@ -112,6 +121,14 @@ impl Link for LogitLink {
         let m = mu.clamp(eps, 1.0 - eps);
         let denom = m * (1.0 - m);
         (2.0 * m - 1.0) / (denom * denom)
+    }
+    fn d3_link_dmu(&self, mu: f64) -> f64 {
+        let m = mu.clamp(1e-15, 1.0 - 1e-15);
+        2.0 / m.powi(3) + 2.0 / (1.0 - m).powi(3)
+    }
+    fn d4_link_dmu(&self, mu: f64) -> f64 {
+        let m = mu.clamp(1e-15, 1.0 - 1e-15);
+        -6.0 / m.powi(4) + 6.0 / (1.0 - m).powi(4)
     }
     fn is_canonical(&self) -> bool {
         // Logit IS the canonical link for Bernoulli/Binomial.

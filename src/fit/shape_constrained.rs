@@ -59,6 +59,7 @@ pub(crate) fn fit_gaussian_constrained<S: LinearSolver>(
     let (mut fit, _) = finish::<S>(prep, y, weights, &outer.theta)?;
     fit.n_iters = outer.iterations;
     fit.converged = outer.converged;
+    fit.stop = Some(outer.outer_stop());
     Ok(fit)
 }
 
@@ -179,8 +180,7 @@ fn finish<S: LinearSolver>(
     );
     let reduced_fit = score.inner.fit(rho)?;
     let edf = compute_edf(&reduced.x_design, &reduced_fit.a_weights, &reduced_fit);
-    let edf_per_term =
-        compute_edf_per_term(&reduced.s_list, rho, reduced.x_design.ncols(), &reduced_fit);
+    let edf_per_term = compute_edf_per_term(&reduced.s_list, &reduced.s_cols, rho, &reduced_fit);
 
     let resid = &y - &prep.x_design.dot(&beta);
     let rss: f64 = match weights {
@@ -216,6 +216,7 @@ fn finish<S: LinearSolver>(
         link_kind: LinkKind::Identity,
         shape_params: Array1::zeros(0),
         stats: score.stats.snapshot(),
+        stop: None,
     };
     Ok((fit, active))
 }
@@ -268,6 +269,7 @@ impl<'a> Pcls<'a> {
 struct Reduced {
     x_design: DesignMatrix,
     s_list: Vec<Array2<f64>>,
+    s_cols: Vec<(usize, usize)>,
     rank_s_list: Vec<usize>,
     log_pseudo_det_s_list: Vec<f64>,
     mp: usize,
@@ -287,9 +289,22 @@ impl Reduced {
             log_pseudo_det_s_list.push(d);
         }
         let mp = crate::design::penalty_null_space_dim(z.ncols(), &s_list, &rank_s_list);
+        // `z` keeps the terms in order, so a term's columns stay together.
+        let cols_before = |row: usize| {
+            z.columns()
+                .into_iter()
+                .take_while(|c| c.iter().take(row).any(|&v| v != 0.0))
+                .count()
+        };
+        let s_cols = prep
+            .s_cols
+            .iter()
+            .map(|&(a, b)| (cols_before(a), cols_before(b)))
+            .collect();
         Ok(Self {
             x_design,
             s_list,
+            s_cols,
             rank_s_list,
             log_pseudo_det_s_list,
             mp,

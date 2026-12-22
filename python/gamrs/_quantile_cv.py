@@ -10,17 +10,8 @@ import numpy as np
 from . import _gamrs_native
 from ._coerce import to_1d_array, to_2d_with_columns
 from ._fitter import Gam, _resolve_term_cols
+from ._fitter_terms import check_inputs
 from ._options import checks_options, tune_quantile_sigma_rule
-
-def prior_weights(weights: Any, n: int) -> np.ndarray:
-    """Prior weights of a quantile fit as a float array of length ``n``:
-    finite, ``>= 0``, not all zero."""
-    w = np.ascontiguousarray(to_1d_array(weights, name="weights"), dtype=np.float64)
-    if w.shape[0] != n:
-        raise ValueError(f"weights has {w.shape[0]} elements but y has {n}")
-    if not (np.all(np.isfinite(w)) and np.all(w >= 0.0)) or not np.sum(w) > 0.0:
-        raise ValueError("weights must be finite and >= 0, and not all zero")
-    return w
 
 
 # A fold fit that fails numerically scores +inf at that σ; any other error
@@ -208,12 +199,9 @@ def tune_quantile_sigma(
 
     x_2d, cols_for_terms = to_2d_with_columns(X, None)
     y_arr = to_1d_array(y, name="y")
-    if x_2d.shape[0] != y_arr.shape[0]:
-        raise ValueError(
-            f"X has {x_2d.shape[0]} rows but y has {y_arr.shape[0]} elements"
-        )
     n = y_arr.shape[0]
-    w_arr = None if weights is None else prior_weights(weights, n)
+    w_arr = None if weights is None else to_1d_array(weights, name="weights")
+    check_inputs(x_2d, y_arr, w_arr, cols_for_terms, terms)
 
     folds = _build_folds(n, K_folds, seed)
 

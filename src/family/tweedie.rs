@@ -245,6 +245,20 @@ impl Loss for Tweedie {
         Some(out)
     }
 
+    fn sum_saturated_log_lik_dtheta(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        _scale: f64,
+        prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> Vec<f64> {
+        let ls = tweedie_ls_derivs(y, prior_w, self.phi, self.p);
+        if self.profile_p {
+            vec![ls.d_rho, ls.d_p * tweedie_dp_dtheta(self.p)]
+        } else {
+            vec![ls.d_rho]
+        }
+    }
+
     /// Packed `[ττ, τθ, θθ]` (`τ = log φ`, θ the p-transform), or `[ττ]` with
     /// p fixed, of `Σ wᵢ·lsᵢ` with `ls = y^(2−p)/((1−p)(2−p)φ) − log y + log W`.
     fn sum_saturated_log_lik_d2theta(
@@ -265,11 +279,6 @@ impl Loss for Tweedie {
             vec![ls.d_rho2]
         }
     }
-
-    // `score_rank_adjustment` stays at the default 0, not ocat's −1: with −1
-    // the multi-smooth fit moved to a different λ₂ (μ-RMSE 0.0023% → 1.45%)
-    // while gamrs's PIRLS factor is unridged. Revisit with
-    // `scripts/diagnostics/tweedie_parity_layered.py` if a score-side ridge lands.
 
     /// `log φ` keeps the default ±10. The p axis needs more: near either end
     /// of mgcv's map the score is `∝ e^θ`, so the decrease still on offer

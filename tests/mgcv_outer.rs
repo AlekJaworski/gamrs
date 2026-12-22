@@ -67,14 +67,23 @@ impl ScoreDerivatives for Plateau {
 // that failure is benign, and the ports report `converged = true`.
 
 fn quadratic() -> Quadratic {
-    Quadratic { h: array![[4.0, 1.0], [1.0, 2.0]], c: array![1.5, -2.0] }
+    Quadratic {
+        h: array![[4.0, 1.0], [1.0, 2.0]],
+        c: array![1.5, -2.0],
+    }
 }
 
 #[test]
 fn newton_reaches_a_quadratic_minimum() {
     let q = quadratic();
-    let fit = MgcvNewton::default().minimize(&q, array![-3.0, 4.0]).unwrap();
-    assert!((&fit.theta - &q.c).iter().all(|d| d.abs() < 1e-8), "{:?}", fit.theta);
+    let fit = MgcvNewton::default()
+        .minimize(&q, array![-3.0, 4.0])
+        .unwrap();
+    assert!(
+        (&fit.theta - &q.c).iter().all(|d| d.abs() < 1e-8),
+        "{:?}",
+        fit.theta
+    );
     assert!(fit.converged);
 }
 
@@ -82,7 +91,11 @@ fn newton_reaches_a_quadratic_minimum() {
 fn magic_reaches_a_quadratic_minimum() {
     let q = quadratic();
     let fit = Magic::default().minimize(&q, array![-3.0, 4.0]).unwrap();
-    assert!((&fit.theta - &q.c).iter().all(|d| d.abs() < 1e-6), "{:?}", fit.theta);
+    assert!(
+        (&fit.theta - &q.c).iter().all(|d| d.abs() < 1e-6),
+        "{:?}",
+        fit.theta
+    );
     assert!(fit.converged);
 }
 
@@ -91,7 +104,9 @@ fn magic_reaches_a_quadratic_minimum() {
 
 #[test]
 fn newton_stops_on_a_plateau_with_a_small_gradient() {
-    let fit = MgcvNewton::default().minimize(&Plateau { level: 3.0 }, array![0.0, 0.0]).unwrap();
+    let fit = MgcvNewton::default()
+        .minimize(&Plateau { level: 3.0 }, array![0.0, 0.0])
+        .unwrap();
     assert!((fit.theta[0] - 1.0).abs() < 1e-6);
     assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
     assert!(fit.grad_norm <= 5.0 * 1e-6 * fit.value);
@@ -103,7 +118,9 @@ fn newton_stops_on_a_plateau_with_a_small_gradient() {
 /// is reported as not converged.
 #[test]
 fn newton_on_a_vanishing_plateau_ends_unconverged() {
-    let fit = MgcvNewton::default().minimize(&Plateau { level: 0.0 }, array![0.0, 0.0]).unwrap();
+    let fit = MgcvNewton::default()
+        .minimize(&Plateau { level: 0.0 }, array![0.0, 0.0])
+        .unwrap();
     assert!((fit.theta[0] - 1.0).abs() < 1e-6);
     assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
     assert!(!fit.converged);
@@ -112,7 +129,9 @@ fn newton_on_a_vanishing_plateau_ends_unconverged() {
 #[test]
 fn magic_pushes_a_plateau_axis_towards_infinity() {
     for level in [0.0, 3.0] {
-        let fit = Magic::default().minimize(&Plateau { level }, array![0.0, 0.0]).unwrap();
+        let fit = Magic::default()
+            .minimize(&Plateau { level }, array![0.0, 0.0])
+            .unwrap();
         assert!((fit.theta[0] - 1.0).abs() < 1e-3);
         assert!(fit.theta[1] > 10.0, "{:?}", fit.theta);
         assert!(fit.converged);

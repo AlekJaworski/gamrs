@@ -328,7 +328,12 @@ fn quantile_fit_is_equivariant_in_y_including_vcov() {
         gamrs::fit_with_design(
             gamrs::family::elf_identity(0.8, 0.05 * c, 0.04 * c),
             Additive {
-                terms: vec![TermSpec::Cr { col: 0, k: 10, pc: None, by: None }],
+                terms: vec![TermSpec::Cr {
+                    col: 0,
+                    k: 10,
+                    pc: None,
+                    by: None,
+                }],
             },
             x.view(),
             (&y * c).view(),
@@ -338,10 +343,16 @@ fn quantile_fit_is_equivariant_in_y_including_vcov() {
     };
     let (a, b) = (fit_at(1.0), fit_at(1000.0));
     for (i, (&ba, &bb)) in a.beta.iter().zip(b.beta.iter()).enumerate() {
-        assert!((bb - 1000.0 * ba).abs() <= 1e-6 * (1000.0 * ba).abs().max(1.0), "β[{i}]");
+        assert!(
+            (bb - 1000.0 * ba).abs() <= 1e-6 * (1000.0 * ba).abs().max(1.0),
+            "β[{i}]"
+        );
     }
     for ((r, c), &va) in a.vcov.indexed_iter() {
         let vb = b.vcov[[r, c]];
-        assert!((vb - 1e6 * va).abs() <= 1e-6 * (1e6 * va).abs().max(1e-12), "vcov[{r},{c}] {va} {vb}");
+        assert!(
+            (vb - 1e6 * va).abs() <= 1e-6 * (1e6 * va).abs().max(1e-12),
+            "vcov[{r},{c}] {va} {vb}"
+        );
     }
 }

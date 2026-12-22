@@ -83,6 +83,9 @@ fn _gamrs_native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyShashGamFit>()?;
     m.add_function(wrap_pyfunction!(fit::fit, m)?)?;
     m.add_function(wrap_pyfunction!(additive::fit_additive, m)?)?;
+    m.add_function(wrap_pyfunction!(terms::thin_plate_default_k, m)?)?;
+    m.add_function(wrap_pyfunction!(terms::check_response, m)?)?;
+    m.add_function(wrap_pyfunction!(terms::check_columns, m)?)?;
     m.add_function(wrap_pyfunction!(distributional::fit_gaulss, m)?)?;
     m.add_function(wrap_pyfunction!(distributional::fit_quantile_qgam, m)?)?;
     m.add_function(wrap_pyfunction!(distributional::shash_mle, m)?)?;

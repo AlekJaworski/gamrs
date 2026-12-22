@@ -47,3 +47,17 @@ def test_weighted_parity(stem, family):
         assert abs(theta / fx["inputs"]["nb_theta_hat"] - 1) < 1e-4, theta
     assert abs(fitted.reml_value - fx["mgcv_output"]["reml"]) < 1e-5
 
+
+@pytest.mark.parametrize("method", ["REML", "efs"])
+def test_reml_includes_the_terms_only_the_data_decide(method):
+    """``log y!`` and ``log choose(w, wy)``, from
+    ``scripts/r/gen_reml_constant_fixture.R``."""
+    fx = load_fixture("reml_constants")
+    x = np.asarray(fx["x"])[:, None]
+    family = {"poisson": "poisson", "binomial": "bernoulli"}
+    stopping = {"REML": 1e-5, "efs": 0.05}[method]
+    for case in fx["cases"]:
+        fitted = gamrs.Gam(
+            family=family[case["family"]], terms=[gamrs.CrTerm(0, k=10)], method=method
+        ).fit(x, np.asarray(case["y"], float), sample_weight=np.asarray(case["weights"], float))
+        assert abs(fitted.reml_value_ - case["reml"]) < stopping, case["name"]

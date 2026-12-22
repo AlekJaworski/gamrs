@@ -1,114 +1,139 @@
-//! Phase 10 (v0.2 port) smoke test: gamrs fits a synthetic 1-D ordered-
-//! categorical GAM via the new `OcatInner` joint β + threshold solver,
-//! and recovers a monotone-in-η categorical pattern.
-//!
-//! No mgcv parity fixture for ocat exists in this repo yet (the parity
-//! fixture generator doesn't emit ocat shapes — separate workstream).
-//! When one lands, this file will gain an `ocat_parity` test that
-//! compares per-row category probabilities to mgcv's. For now the smoke
-//! test checks:
-//!
-//! - The outer joint Newton converges.
-//! - The inner solve produces a finite, bounded η.
-//! - The converged thresholds (read from `FittedGam.reml_value` and the
-//!   fit's internal state) are monotone increasing — i.e. all log-gaps
-//!   are finite (the log-gap transform enforces this structurally; this
-//!   test just confirms the family + inner pipeline didn't diverge).
-//! - μ̂ (= η for identity link) is monotone increasing in x on a data
-//!   set generated from a monotone latent η.
+//! Ordered categories against mgcv's `ocat(R = …)`
+//! (`scripts/r/gen_ocat_fixture.R`), and categories a smooth separates
+//! exactly, where the likelihood has no maximum and mgcv usually stops with an
+//! error.
 
-use gamrs::family::{ocat_identity, ocat_init_theta};
-use ndarray::{Array1, Array2};
+use std::path::PathBuf;
 
-/// Deterministic pseudo-random category draw: pick the smallest k for
-/// which `Σ_{j≤k} p_j ≥ u_i`, where `u_i` is XOR-hash of i.
-fn pseudo_categorical(i: usize, probs: &[f64]) -> f64 {
-    let h = (i.wrapping_mul(2654435761)) as u32;
-    let u = (h as f64) / (u32::MAX as f64);
-    let mut acc = 0.0_f64;
-    for (k, &p) in probs.iter().enumerate() {
-        acc += p;
-        if u < acc {
-            return (k + 1) as f64;
-        }
-    }
-    probs.len() as f64
+use gamrs::design::{Additive, TermSpec};
+use gamrs::family::{ocat_identity, OcatLoss};
+use gamrs::{fit_with_design, FittedGam};
+use ndarray::{stack, Array1, Array2, ArrayView2, Axis};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Fixture {
+    a: Vec<f64>,
+    b: Vec<f64>,
+    cases: Vec<Case>,
 }
 
-/// Cumulative logit: `P(Y ≤ k | η) = sigmoid(α_{k+1} − η)`, with
-/// `α_1 = −∞, α_2 = −1, α_3, α_4, α_5 = +∞` for R = 4.
-fn category_probs(eta: f64, alpha: &[f64]) -> Vec<f64> {
-    let f = |z: f64| 1.0 / (1.0 + (-z).exp());
-    let r = alpha.len() - 1;
-    let mut p = vec![0.0_f64; r];
-    let mut prev = 0.0_f64;
-    for k in 0..r {
-        let cur = if alpha[k + 1].is_infinite() && alpha[k + 1].is_sign_positive() {
-            1.0
-        } else {
-            f(alpha[k + 1] - eta)
-        };
-        p[k] = cur - prev;
-        prev = cur;
-    }
-    p
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    terms: usize,
+    r: usize,
+    y: Vec<f64>,
+    weights: Vec<f64>,
+    edf: f64,
+    reml: f64,
+    cut_points: Vec<f64>,
+    eta: Vec<f64>,
+}
+
+fn fit(x: ArrayView2<f64>, y: &[f64], weights: Option<&[f64]>, r: usize, k: usize) -> FittedGam {
+    let terms = (0..x.ncols())
+        .map(|col| {
+            let (pc, by) = (None, None);
+            TermSpec::Cr { col, k, pc, by }
+        })
+        .collect();
+    let y = Array1::from(y.to_vec());
+    let weights = weights.map(|w| Array1::from(w.to_vec()));
+    let weights = weights.as_ref().map(|w| w.view());
+    let family = ocat_identity(Array1::zeros(r - 2), r);
+    fit_with_design(family, Additive { terms }, x, y.view(), weights).unwrap()
+}
+
+fn farthest(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
 }
 
 #[test]
-fn ocat_1d_recovers_monotone_smooth() {
-    // R = 4 categories, true latent η(x) = 4·(x − 0.5) (monotone increasing).
-    // Thresholds: α = [−∞, −1, 0.5, 2.0, +∞]  →  log-gaps θ = [log 1.5, log 1.5].
-    let n_cats = 4usize;
-    let alpha = vec![f64::NEG_INFINITY, -1.0_f64, 0.5, 2.0, f64::INFINITY];
-
-    let n = 400usize;
-    let xs: Vec<f64> = (0..n).map(|i| (i as f64) / (n as f64 - 1.0)).collect();
-    let mut ys = Vec::with_capacity(n);
-    for (i, &x) in xs.iter().enumerate() {
-        let eta = 4.0 * (x - 0.5);
-        let probs = category_probs(eta, &alpha);
-        ys.push(pseudo_categorical(i, &probs));
+fn fits_match_mgcv() {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.push("tests/fixtures/ocat.json");
+    let text = std::fs::read_to_string(path).unwrap();
+    let fixture: Fixture = serde_json::from_str(&text).unwrap();
+    let (a, b) = (Array1::from(fixture.a), Array1::from(fixture.b));
+    let x = stack![Axis(1), a, b];
+    for case in &fixture.cases {
+        let name = &case.name;
+        let x = x.slice(ndarray::s![.., ..case.terms]);
+        let weighted = case.weights.iter().any(|&w| w != 1.0);
+        let weights = weighted.then_some(case.weights.as_slice());
+        let got = fit(x, &case.y, weights, case.r, 8);
+        assert!(got.converged, "{name}");
+        // Where b's effect is a straight line REML goes on falling towards
+        // lambda = infinity, and mgcv stops a little sooner.
+        let stops_early = matches!(name.as_str(), "four_categories" | "five_categories");
+        let (eta_tol, edf_tol, reml_tol) = if stops_early {
+            (3e-4, 2e-3, 2e-4)
+        } else {
+            (1e-8, 1e-8, 1e-8)
+        };
+        let eta = got.predict(x).unwrap();
+        let mgcv_eta = Array1::from(case.eta.clone());
+        let off = farthest(eta.as_slice().unwrap(), &case.eta) / mgcv_eta.std(0.0);
+        assert!(off < eta_tol, "{name}: eta is {off:.1e} sd from mgcv");
+        let off = (got.edf_total - case.edf).abs();
+        assert!(
+            off < edf_tol,
+            "{name}: edf {} vs {}",
+            got.edf_total,
+            case.edf
+        );
+        let above = got.reml_value - case.reml;
+        assert!(
+            above < 1e-8 && above > -reml_tol,
+            "{name}: REML {above:.1e} above"
+        );
+        let cuts = OcatLoss::new(got.shape_params.clone(), case.r);
+        let off = farthest(&cuts.alpha()[1..case.r], &case.cut_points);
+        assert!(off < 1e-5, "{name}: cut points {off:.1e} from mgcv");
     }
-    let n_obs = xs.len();
-    let x = Array2::from_shape_vec((n_obs, 1), xs).unwrap();
-    let y = Array1::from_vec(ys.clone());
+}
 
-    // Canonical entry: build the family with the default init θ that the
-    // wrapper used to derive internally on `None`.
-    let theta0 = ocat_init_theta(y.view(), n_cats);
-    let fit = gamrs::fit(ocat_identity(theta0, n_cats), x.view(), y.view(), None, 10)
-        .expect("gamrs::fit (Ocat) should not fail");
-
-    println!(
-        "[ocat smoke] ρ̂ = {:.3}; iters = {}; edf = {:.2}; reml = {:.3}; converged = {}",
-        fit.rho[0], fit.n_iters, fit.edf_total, fit.reml_value, fit.converged,
-    );
-    // The joint Newton runs to completion (may or may not flip
-    // `converged=true` depending on gradient floor) — what matters is
-    // that the inner produces a sensible η on the training x.
-    assert!(fit.scale == 1.0, "Ocat dispersion is fixed at 1");
-
-    // Predict η on the training set.
-    let eta_hat = fit.predict(x.view()).expect("predict should not fail");
-    for (i, &e) in eta_hat.iter().enumerate() {
-        assert!(e.is_finite(), "η[{i}] = {e} not finite");
+/// Four categories cut from `sin(x)` with no noise. The gaps and the smooth
+/// can grow for ever, so whether the search calls itself converged is not
+/// checked; that it ends on a usable fit is.
+#[test]
+fn separated_categories_give_a_usable_fit() {
+    for seed in 0..6 {
+        let n = 1200;
+        let x = Array1::from_shape_fn(n, |i| {
+            let golden = 0.618_033_988_749_894_9;
+            10.0 * ((i as f64 + 0.17 * seed as f64) * golden).fract()
+        });
+        let y: Vec<f64> = x
+            .iter()
+            .map(|x: &f64| match x.sin() {
+                s if s < -0.7 => 1.0,
+                s if s < 0.2 => 2.0,
+                s if s < 0.8 => 3.0,
+                _ => 4.0,
+            })
+            .collect();
+        let x: Array2<f64> = x.insert_axis(Axis(1));
+        let got = fit(x.view(), &y, None, 4, 10);
+        assert!(
+            got.edf_total > 2.0 && got.edf_total <= 10.0,
+            "edf {}",
+            got.edf_total
+        );
+        let cuts = OcatLoss::new(got.shape_params.clone(), 4);
+        let eta = got.predict(x.view()).unwrap();
+        let right = eta.iter().zip(&y).filter(|(&eta, &y)| {
+            let category = 1 + cuts.alpha()[1..4].iter().filter(|&&cut| cut < eta).count();
+            category as f64 == y
+        });
+        let share = right.count() as f64 / n as f64;
+        assert!(
+            share > 0.98,
+            "seed {seed}: {share:.3} of the rows in their category"
+        );
     }
-
-    // Monotone trend: average η in the first vs last 10% of x should
-    // differ by at least ~1 unit (true latent range is ~4 units).
-    let m = n / 10;
-    let eta_low: f64 = eta_hat.iter().take(m).sum::<f64>() / (m as f64);
-    let eta_high: f64 = eta_hat.iter().rev().take(m).sum::<f64>() / (m as f64);
-    println!(
-        "[ocat smoke] η̄ low = {:.3}; η̄ high = {:.3}; gap = {:.3}",
-        eta_low,
-        eta_high,
-        eta_high - eta_low
-    );
-    assert!(
-        eta_high - eta_low > 0.8,
-        "ocat η should be monotone increasing; got low={eta_low}, high={eta_high}"
-    );
 }
 
 #[test]

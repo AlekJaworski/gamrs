@@ -14,6 +14,7 @@ use crate::error::Result;
 use crate::family::Family;
 use crate::inner::{CholeskySolver, GaussianInnerFit, LinearSolver, PirlsInner, PirlsOpts};
 use crate::outer::NewtonWithHalving;
+use crate::score::penalty_det::PenaltyLogDet;
 use crate::score::{EnvelopeScore, Profile, ShapeAwareEnvelopeScore, ShapeInnerBuilder};
 use crate::traits::{
     CoordsKind, InnerSolver, Link, Loss, OuterSolver, ScoreDerivatives, VarianceFn,
@@ -293,7 +294,7 @@ where
             let mut fs = crate::outer::fellner_schall_minimize(
                 &score.inner,
                 &score.s_list,
-                &score.rank_s_list,
+                &score.log_det_s,
                 Array1::zeros(n_terms),
                 |fit, edf| match score.loss.fixed_dispersion() {
                     Some(phi) => phi,
@@ -332,8 +333,8 @@ where
     let vcov = compute_vcov(&final_fit, scale);
     let rho_hat = outer.theta.clone();
     let lambda_hat: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
-    let edf_per_term =
-        compute_edf_per_term(&prep.s_list, &rho_hat, prep.x_design.ncols(), &final_fit);
+    let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
+    let reml_value = outer.value - score.loss.omitted_log_lik(y, prior_weights);
 
     Ok(FittedGam {
         beta: final_fit.beta,
@@ -345,12 +346,13 @@ where
         n,
         n_iters: outer.iterations,
         converged: outer.converged && final_fit.converged,
-        reml_value: outer.value,
+        reml_value,
         predictor: prep.predictor,
         vcov,
         link_kind,
         shape_params: Array1::zeros(0),
         stats: score.stats.snapshot(),
+        stop: Some(outer.outer_stop()),
     })
 }
 
@@ -424,7 +426,7 @@ where
 /// (TDist/scat, Tweedie, NegBin). Caller supplies:
 /// - `family_base`: starting family (cloned per probe)
 /// - `theta0`: initial θ = [ρ₀, shape₀…]
-/// - `inner_builder`: how to instantiate the inner solver (PIRLS vs ocat).
+/// - `inner_builder`: how to instantiate the inner solver.
 /// - `profile`: dispersion convention (`FixedAtOneProfile` for scat /
 ///   NegBin / ocat, `OwnedByLossProfile` for Tweedie).
 /// - `rebuild_final_family`: produces the final family with shape params
@@ -459,8 +461,7 @@ where
     SF: FnOnce(&Family<L, K, V>, &GaussianInnerFit<S>, &Array1<f64>) -> f64,
 {
     // 0.2: multi-smooth — outer Newton joint-optimises [ρ_1, …, ρ_T, shape_params]
-    // via ShapeAwareEnvelopeScore. The inner solvers (PirlsInner / OcatInner)
-    // already accept arbitrary-length rho.
+    // via ShapeAwareEnvelopeScore.
     let prior = prior_weights.map(|w| w.to_owned());
     let n = x.nrows();
 
@@ -475,16 +476,16 @@ where
         s_list: prep.s_list.clone().into(),
         s_blocks: Default::default(),
         family_base,
-        rank_s_list: prep.rank_s_list.clone(),
+        log_det_s: PenaltyLogDet::of(&prep),
         mp: prep.mp,
-        log_pseudo_det_s_list: prep.log_pseudo_det_s_list.clone(),
         coords: CoordsKind::Identity,
         pirls_opts,
         inner_builder: inner_builder.clone(),
         profile,
         _solver: PhantomData,
         accepted_state: std::cell::RefCell::new(None),
-        last_eta: std::cell::RefCell::new(None),
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
         stats: crate::stats::FitStats::new(),
     };
 
@@ -520,7 +521,7 @@ where
     // Started from the search's last η, the converged inner fit at these θ: 2 PIRLS steps where
     // β = 0 took 7–11 (a t fit with 54 sparse random-effect groups needed ~110, past the cap of 50).
     let final_fit: GaussianInnerFit<S> =
-        final_inner(score.last_eta.borrow().clone()).fit(&rho_hat)?;
+        score.final_fit(&family_final.loss, |eta| final_inner(eta).fit(&rho_hat))?;
 
     let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
     let scale = scale_fn(&family_final, &final_fit, &outer.theta);
@@ -529,8 +530,7 @@ where
         family_final.loss.fixed_dispersion().unwrap_or(scale),
     );
     let lambda_vec: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
-    let edf_per_term =
-        compute_edf_per_term(&prep.s_list, &rho_hat, prep.x_design.ncols(), &final_fit);
+    let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
 
     // outer.theta layout for shape-aware families (0.2 multi-smooth):
     // `[ρ_1, …, ρ_T, shape_1, shape_2, …]`. The trailing shape slice
@@ -558,5 +558,6 @@ where
         link_kind,
         shape_params,
         stats: score.stats.snapshot(),
+        stop: Some(outer.outer_stop()),
     })
 }

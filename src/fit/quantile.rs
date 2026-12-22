@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-use crate::design::{penalty_space, shared_coef_groups, PreparedDesign};
+use crate::design::{penalised_terms, penalty_space, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::{elf_identity, ElfLoss};
 use crate::inner::{ArmijoElfInner, ArmijoElfOpts, DesignMatrix, GaussianInnerFit, LinearSolver};
@@ -73,7 +73,14 @@ fn qgam_warm_start(
         .map(|(&yi, &mi)| yi - mi)
         .collect();
     let sigma2_hat = match prior_weights {
-        Some(w) => r_vec.iter().zip(w).map(|(&ri, &wi)| wi * ri * ri).sum::<f64>() / w.sum(),
+        Some(w) => {
+            r_vec
+                .iter()
+                .zip(w)
+                .map(|(&ri, &wi)| wi * ri * ri)
+                .sum::<f64>()
+                / w.sum()
+        }
         None => r_vec.iter().map(|&ri| ri * ri).sum::<f64>() / (n as f64).max(1.0),
     };
 
@@ -132,7 +139,12 @@ pub(crate) fn response_scale(y: ArrayView1<f64>, prior_weights: Option<ArrayView
         Some(w) => {
             let total = w.sum();
             let mean = (&y * &w).sum() / total;
-            (y.iter().zip(w).map(|(&v, &wi)| wi * (v - mean) * (v - mean)).sum::<f64>() / total).sqrt()
+            (y.iter()
+                .zip(w)
+                .map(|(&v, &wi)| wi * (v - mean) * (v - mean))
+                .sum::<f64>()
+                / total)
+                .sqrt()
         }
         None => {
             let n = y.len().max(1) as f64;
@@ -236,24 +248,6 @@ pub(crate) fn check_tau(tau: f64) -> Result<()> {
     )))
 }
 
-/// Prior weights of a quantile fit: finite, non-negative, not all zero. Each
-/// multiplies its row's ELF deviance, as in qgam's `elf`, so they are not
-/// normalised: scaling them all by `c` is the fit at σ/c.
-pub(crate) fn check_prior_weights(prior_weights: Option<ArrayView1<f64>>) -> Result<()> {
-    let Some(w) = prior_weights else { return Ok(()) };
-    if let Some(&bad) = w.iter().find(|v| !(v.is_finite() && **v >= 0.0)) {
-        return Err(GamrsError::InvalidParameter(format!(
-            "quantile (ELF) prior weights must be finite and >= 0; got {bad}"
-        )));
-    }
-    if w.sum() <= 0.0 {
-        return Err(GamrsError::InvalidParameter(
-            "quantile (ELF) prior weights are all zero".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// σ and λ are positive, or 0 to have them derived from the data.
 fn check_elf_scale(sigma: f64, lambda: f64) -> Result<()> {
     for (name, v) in [("sigma", sigma), ("lambda", lambda)] {
@@ -278,7 +272,6 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     init_lambda: f64,
 ) -> Result<FittedGam> {
     check_tau(tau)?;
-    check_prior_weights(prior_weights)?;
     check_elf_scale(init_sigma, init_lambda)?;
 
     // Fit in units of sd(y). The ELF working weights scale as 1/y², so in raw
@@ -326,9 +319,9 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
         .xtwx(fit.a_weights.view());
     let f_diag = (fit.a_inv_ref() * &xtwx).sum_axis(Axis(1));
     let edf = f_diag.sum();
-    let edf_per_term = shared_coef_groups(&prep.s_list, &prep.rank_s_list)
-        .iter()
-        .map(|g| g.coefs.iter().map(|&i| f_diag[i]).sum())
+    let edf_per_term = penalised_terms(&prep.s_cols)
+        .into_iter()
+        .map(|(_, cols)| cols.map(|i| f_diag[i]).sum())
         .collect();
 
     // scale = σ (the ELF likelihood scale). Quantile users want it for
@@ -350,6 +343,7 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
         n,
         n_iters: outer.iterations,
         converged: outer.converged && fit.converged,
+        stop: Some(outer.outer_stop()),
         reml_value: outer.value,
         predictor: prep.predictor,
         vcov,

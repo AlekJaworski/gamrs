@@ -4,9 +4,10 @@
 //! follows: an FD of `value_and_grad` is the oracle, weighted and unweighted,
 //! off the optimum.
 
-use gamrs::design::{Additive, DesignStrategy, PreparedDesign, TermSpec};
+use gamrs::design::{Additive, DesignStrategy, MarginKind, PreparedDesign, TermSpec};
 use gamrs::family::{inverse_gaussian_log, tweedie_log, tweedie_log_fixed_p, InverseGaussian};
 use gamrs::inner::{CholeskySolver, PirlsInner, PirlsOpts};
+use gamrs::score::penalty_det::PenaltyLogDet;
 use gamrs::score::{
     EnvelopeScore, MgcvTwoSigmaProfile, OwnedByLossProfile, PirlsInnerBuilder,
     ShapeAwareEnvelopeScore,
@@ -22,7 +23,27 @@ struct Data {
     uniforms: Vec<f64>,
 }
 
-fn data(n: usize) -> Data {
+fn additive() -> Vec<TermSpec> {
+    (0..2)
+        .map(|col| TermSpec::Cr {
+            col,
+            k: 10,
+            pc: None,
+            by: None,
+        })
+        .collect()
+}
+
+/// Two penalties on the same coefficients.
+fn tensor() -> Vec<TermSpec> {
+    vec![TermSpec::TeMulti {
+        cols: vec![0, 1],
+        k: vec![5, 4],
+        bs: vec![MarginKind::Cr; 2],
+    }]
+}
+
+fn data(n: usize, terms: Vec<TermSpec>) -> Data {
     let mut state: u64 = 0x0000_5eed_4e55_1a2b;
     let mut next = move || {
         state ^= state << 13;
@@ -41,14 +62,6 @@ fn data(n: usize) -> Data {
     }
     let uniforms = (0..4 * n).map(|_| next()).collect();
     let x = Array2::from_shape_vec((n, 2), flat).unwrap();
-    let terms = (0..2)
-        .map(|col| TermSpec::Cr {
-            col,
-            k: 10,
-            pc: None,
-            by: None,
-        })
-        .collect();
     Data {
         prep: Additive { terms }.prepare(x.view()).unwrap(),
         eta: Array1::from_vec(eta),
@@ -138,7 +151,7 @@ fn envelope_check<L, K, V>(
 
 #[test]
 fn inverse_gaussian_hessian_matches_fd() {
-    let d = data(300);
+    let d = data(300, additive());
     let y =
         Array1::from_iter((0..d.eta.len()).map(|i| d.eta[i].exp() * (0.3 + 1.4 * d.uniforms[i])));
     for (label, w) in [("ig", None), ("ig_weighted", Some(d.weights.clone()))] {
@@ -155,7 +168,12 @@ fn inverse_gaussian_hessian_matches_fd() {
 
 #[test]
 fn tweedie_hessian_matches_fd() {
-    let d = data(300);
+    for terms in [additive(), tensor()] {
+        tweedie_check(&data(300, terms));
+    }
+}
+
+fn tweedie_check(d: &Data) {
     // Compound Poisson–gamma draws: Poisson(μ) count of exponential(1) jumps.
     let u = &d.uniforms;
     let y = Array1::from_iter((0..d.eta.len()).map(|i| {
@@ -182,16 +200,16 @@ fn tweedie_hessian_matches_fd() {
                     s_list: d.prep.s_list.clone().into(),
                     s_blocks: Default::default(),
                     family_base: family,
-                    rank_s_list: d.prep.rank_s_list.clone(),
+                    log_det_s: PenaltyLogDet::of(&d.prep),
                     mp: d.prep.mp,
-                    log_pseudo_det_s_list: d.prep.log_pseudo_det_s_list.clone(),
                     coords: CoordsKind::Identity,
                     pirls_opts: tight_opts(),
                     inner_builder: PirlsInnerBuilder,
                     profile: OwnedByLossProfile,
                     _solver: PhantomData,
                     accepted_state: std::cell::RefCell::new(None),
-                    last_eta: std::cell::RefCell::new(None),
+                    last_fit: std::cell::RefCell::new(None),
+                    accepted_fit: std::cell::RefCell::new(None),
                     stats: gamrs::stats::FitStats::new(),
                 };
             // θ = [ρ₀, ρ₁, log φ, (p-coordinate)].
@@ -211,7 +229,12 @@ fn tweedie_hessian_matches_fd() {
 
 #[test]
 fn scat_hessian_matches_fd() {
-    let d = data(300);
+    for terms in [additive(), tensor()] {
+        scat_check(&data(300, terms));
+    }
+}
+
+fn scat_check(d: &Data) {
     let u = &d.uniforms;
     let y = Array1::from_iter((0..d.eta.len()).map(|i| {
         let spike = if u[i] > 0.9 { 4.0 } else { 0.4 };
@@ -225,16 +248,16 @@ fn scat_hessian_matches_fd() {
             s_list: d.prep.s_list.clone().into(),
             s_blocks: Default::default(),
             family_base: gamrs::family::tdist_identity(5.0, 0.1),
-            rank_s_list: d.prep.rank_s_list.clone(),
+            log_det_s: PenaltyLogDet::of(&d.prep),
             mp: d.prep.mp,
-            log_pseudo_det_s_list: d.prep.log_pseudo_det_s_list.clone(),
             coords: CoordsKind::Identity,
             pirls_opts: tight_opts(),
             inner_builder: PirlsInnerBuilder,
             profile: gamrs::score::FixedAtOneProfile,
             _solver: PhantomData,
             accepted_state: std::cell::RefCell::new(None),
-            last_eta: std::cell::RefCell::new(None),
+            last_fit: std::cell::RefCell::new(None),
+            accepted_fit: std::cell::RefCell::new(None),
             stats: gamrs::stats::FitStats::new(),
         };
         // θ = [ρ₀, ρ₁, log σ², log(ν − 2)].

@@ -10,6 +10,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::basis::CrSpline;
 use crate::error::{GamrsError, Result};
+use crate::input::check_columns;
 use crate::traits::{Basis, BasisTransform};
 use crate::transform::{apply_sweep_drop, descending_eigh, sweep_drop_column, SumToZero};
 
@@ -227,6 +228,7 @@ pub struct Cr {
 
 impl DesignStrategy for Cr {
     fn prepare(&self, x: ArrayView2<f64>) -> Result<PreparedDesign> {
+        check_columns(x, [0], |_| "x".into())?;
         let fit = CrPredictor::fit_centred(x, 0, self.k, None, None, Centring::Householder)?;
         let x_design = prepend_intercept(fit.centred.view());
         let p = x_design.ncols();
@@ -245,6 +247,7 @@ impl DesignStrategy for Cr {
         Ok(PreparedDesign {
             x_design: x_design.into(),
             s_list: vec![s_block],
+            s_cols: vec![(1, p)],
             rank_s_list: vec![rank_s],
             log_pseudo_det_s_list: vec![log_pseudo_det_s],
             mp,
@@ -350,6 +353,7 @@ pub struct CrStable {
 
 impl DesignStrategy for CrStable {
     fn prepare(&self, x: ArrayView2<f64>) -> Result<PreparedDesign> {
+        check_columns(x, [0], |_| "x".into())?;
         let fit = CrStablePredictor::fit_rotated(x, 0, self.k, None, None)?;
         let x_design = prepend_intercept(fit.rotated.view());
         let p = x_design.ncols();
@@ -368,6 +372,7 @@ impl DesignStrategy for CrStable {
         Ok(PreparedDesign {
             x_design: x_design.into(),
             s_list: vec![s_block],
+            s_cols: vec![(1, p)],
             rank_s_list: vec![rank_s],
             log_pseudo_det_s_list: vec![log_pseudo_det_s],
             mp,

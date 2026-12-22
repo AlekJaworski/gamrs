@@ -8,12 +8,13 @@ use std::marker::PhantomData;
 use ndarray::{Array1, Array2};
 
 use crate::error::Result;
-use crate::family::{Family, IdentityLink, OcatLoss, OcatVariance};
+use crate::family::Family;
 use crate::inner::{CholeskySolver, GaussianInnerFit, LinearSolver, PirlsOpts};
 use crate::traits::{CoordsKind, InnerSolver, Link, Loss, ScoreDerivatives, VarianceFn};
 
+use super::super::penalty_det::PenaltyLogDet;
 use super::super::profile::{FixedAtOneProfile, OwnedByLossProfile, Profile};
-use super::builder::{OcatInnerBuilder, PirlsInnerBuilder, ShapeInnerBuilder};
+use super::builder::{PirlsInnerBuilder, ShapeInnerBuilder};
 
 /// Cached state from the last accepted full eval (`value_grad_hess` or
 /// `compute_value_grad_hess_rho_only_with_fit`). Feeds the NoRefresh IFT
@@ -64,7 +65,7 @@ pub(super) struct FrozenBetaCtx {
 /// `family.n_shape_params()`. The score owns a "base" family that's
 /// cloned and updated per probe — propagating to both the Loss and the
 /// VarianceFn via `Family::set_shape_params` (architecture-assumptions.md
-/// §E2). The `B` type parameter picks the inner solver (PIRLS vs ocat).
+/// §E2). The `B` type parameter picks the inner solver.
 ///
 /// The `P: Profile<L>` type parameter picks the dispersion convention at
 /// score-construction time (closes audit §80 — replaces the prior runtime
@@ -98,10 +99,8 @@ where
     pub s_blocks: std::sync::OnceLock<Vec<crate::design::PenaltyBlock>>,
     /// "Base" family — cloned per probe, then shape params updated from θ.
     pub family_base: Family<L, K, V>,
-    /// Per-term rank, length `T = s_list.len()`.
-    pub rank_s_list: Vec<usize>,
+    pub log_det_s: PenaltyLogDet,
     pub mp: usize,
-    pub log_pseudo_det_s_list: Vec<f64>,
     pub coords: CoordsKind,
     pub pirls_opts: PirlsOpts,
     pub inner_builder: B,
@@ -125,7 +124,9 @@ where
     /// inner loop: 10 iters/call cold vs 2-3 warm). mgcv R's `gam.fit4`
     /// keeps `coefold`/`etaold` across outer iters and reuses them as
     /// the inner-PIRLS init.
-    pub last_eta: RefCell<Option<Array1<f64>>>,
+    pub last_fit: RefCell<Option<(L, Array1<f64>)>>,
+    /// The same at the last point the search accepted.
+    pub accepted_fit: RefCell<Option<(L, Array1<f64>)>>,
 }
 
 /// PIRLS-driven shape-aware score — what TDist/scat, NegBin use.
@@ -136,16 +137,6 @@ pub type ShapeAwarePirlsScore<L, K, V> =
 /// PIRLS-driven shape-aware score with φ read live off the Loss — Tweedie.
 pub type ShapeAwarePirlsScoreOwnedPhi<L, K, V> =
     ShapeAwareEnvelopeScore<L, K, V, PirlsInnerBuilder, OwnedByLossProfile, CholeskySolver>;
-
-/// Ocat-driven shape-aware score — what `fit_ocat_cr` uses (φ ≡ 1).
-pub type ShapeAwareOcatScore = ShapeAwareEnvelopeScore<
-    OcatLoss,
-    IdentityLink,
-    OcatVariance,
-    OcatInnerBuilder,
-    FixedAtOneProfile,
-    CholeskySolver,
->;
 
 impl<L, K, V, B, P, S> ScoreDerivatives for ShapeAwareEnvelopeScore<L, K, V, B, P, S>
 where
@@ -263,6 +254,30 @@ where
             .get_or_init(|| crate::design::penalty_blocks(&self.s_list))
     }
 
+    /// The last fitted η, as a start for a fit under `loss`.
+    fn warm_start(&self, loss: &L) -> Option<Array1<f64>> {
+        let last = self.last_fit.borrow();
+        let (previous, eta) = last.as_ref()?;
+        Some(loss.start_from(previous, eta.view()))
+    }
+
+    /// Run the final fit from the last probe, which is nearly always the
+    /// accepted point, and from the accepted point when that fails.
+    pub(crate) fn final_fit(
+        &self,
+        loss: &L,
+        fit_from: impl Fn(Option<Array1<f64>>) -> Result<GaussianInnerFit<S>>,
+    ) -> Result<GaussianInnerFit<S>> {
+        let fit = fit_from(self.warm_start(loss))?;
+        if fit.converged {
+            return Ok(fit);
+        }
+        match self.accepted_fit.borrow().as_ref() {
+            Some((_, eta)) => fit_from(Some(eta.clone())),
+            None => Ok(fit),
+        }
+    }
+
     /// Build a family with the shape params from θ and run the inner solve.
     /// Returns the inner fit plus the rebuilt family (so the score body
     /// can read `loss.saturated_log_lik` / `loss.fixed_dispersion`
@@ -294,11 +309,7 @@ where
         // would invalidate the stashed η.
         let mut opts = self.pirls_opts.clone();
         if opts.eta_init.is_none() {
-            if let Some(eta_warm) = self.last_eta.borrow().as_ref() {
-                if eta_warm.len() == self.y.len() {
-                    opts.eta_init = Some(eta_warm.clone());
-                }
-            }
+            opts.eta_init = self.warm_start(&family.loss);
         }
         let inner = {
             let _t = crate::profile::scoped("fit_inner_build");
@@ -317,7 +328,7 @@ where
         };
         self.stats.record_pirls_call(fit.iterations);
         // Stash the converged η̂ for the next outer iter's warm-start.
-        *self.last_eta.borrow_mut() = Some(fit.eta.clone());
+        *self.last_fit.borrow_mut() = Some((family.loss.clone(), fit.eta.clone()));
         Ok((fit, family))
     }
 
@@ -329,8 +340,7 @@ where
     ///
     /// For ocat: `OcatLoss::fixed_dispersion() = Some(1.0)` and
     /// `OcatLoss::saturated_log_lik = 0`, so the formula collapses to
-    /// `D/2 + log|H|/2 - log|λS|+/2 - Mp/2·log(2π)` — the same formula
-    /// `ShapeAwareOcatScore` used pre-unification.
+    /// `D/2 + log|H|/2 - log|λS|+/2 - Mp/2·log(2π)`.
     pub(super) fn score_value(
         &self,
         fit: &GaussianInnerFit<S>,
@@ -341,18 +351,16 @@ where
         let n_terms = self.s_list.len();
         debug_assert_eq!(rho_slice.len(), n_terms);
 
-        // Per-family mgcv-style rank adjustment (ocat: −1; others: 0).
-        let rank_adj = family.loss.score_rank_adjustment();
         // Per-term bsb_j = β'S_j β + aggregate via λ_j. dp = D + Σ_j λ_j β'S_jβ.
         let mut bsb_total = 0.0_f64;
-        let mut log_det_lambda_s = 0.0_f64;
+        let Ok(log_det_s) = self.log_det_s.eval(&Array1::from(rho_slice.to_vec())) else {
+            return 1e12;
+        };
         for j in 0..n_terms {
             let s_beta = self.s_list[j].dot(&fit.beta);
             let bsb_j: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
             let lambda_j = rho_slice[j].exp();
             bsb_total += lambda_j * bsb_j;
-            let adj_rank_j = ((self.rank_s_list[j] as i32 + rank_adj).max(1)) as f64;
-            log_det_lambda_s += adj_rank_j * rho_slice[j] + self.log_pseudo_det_s_list[j];
         }
         let dp = fit.deviance + bsb_total;
         // tr(H⁻¹X'WX) for the Profile signature — unused by both
@@ -416,6 +424,6 @@ where
             phi,
             self.prior_weights.as_ref(),
         );
-        crate::score::reml_score_from_parts(dp, phi, self.mp, log_det_h, log_det_lambda_s, ls_sum)
+        crate::score::reml_score_from_parts(dp, phi, self.mp, log_det_h, log_det_s.value, ls_sum)
     }
 }

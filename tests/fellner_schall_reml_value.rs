@@ -7,7 +7,7 @@ use gamrs::family::{poisson_log, Poisson};
 use gamrs::inner::{CholeskySolver, PirlsInner, PirlsOpts};
 use gamrs::outer::{clear_algorithm_override, set_algorithm_override, OuterAlgorithm};
 use gamrs::score::{EnvelopeScore, FixedAtOneProfile};
-use gamrs::traits::ScoreDerivatives;
+use gamrs::traits::{Loss, ScoreDerivatives};
 use ndarray::{Array1, Array2};
 use std::marker::PhantomData;
 
@@ -74,8 +74,10 @@ fn fellner_schall_reports_the_reml_score_at_its_lambda() {
         prep.mp,
         prep.log_pseudo_det_s_list.clone(),
     );
-    let at_fs = score.value(&fs.rho).unwrap();
-    let at_reml = score.value(&reml.rho).unwrap();
+    // The search leaves out `Σ log y!`; the reported value has it.
+    let constant = Poisson.omitted_log_lik(y.view(), None);
+    let at_fs = score.value(&fs.rho).unwrap() - constant;
+    let at_reml = score.value(&reml.rho).unwrap() - constant;
 
     // The oracle is the REML path's own number at its own λ, up to the inner
     // fit's convergence noise (measured 1.6e-10 relative).

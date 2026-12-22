@@ -13,7 +13,7 @@ use serde_json::Value;
 fn main() {
     let fx_name = "1d_gaussian_smooth_n2000_k30_cr";
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push("../../tests/parity/fixtures");
+    p.push("tests/fixtures");
     p.push(format!("{fx_name}.json"));
     let txt = std::fs::read_to_string(&p).expect("missing fixture");
     let v: Value = serde_json::from_str(&txt).unwrap();

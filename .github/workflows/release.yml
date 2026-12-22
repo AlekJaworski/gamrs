@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+
   linux:
     runs-on: ubuntu-latest
     strategy:
@@ -417,7 +420,7 @@ jobs:
 
   publish-pypi:
     runs-on: ubuntu-latest
-    needs: [linux, macos, windows, sdist]
+    needs: [tests, linux, macos, windows, sdist]
     # Only publish on a real GitHub release. `workflow_dispatch` runs build +
     # validate + portability guard so a release candidate can be smoke-tested
     # without ever pushing to PyPI (publishing a version is irreversible).

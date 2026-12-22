@@ -210,8 +210,7 @@ impl Loss for NegBin {
 }
 
 /// Per-row Level-1 NegBin derivatives at the converged η for the current
-/// θ — port-spirit of `ocat::ocat_dd_level1` for the single-shape-param
-/// NegBin case. Returns `(Dmu3, Dth, Dmuth, Dmu2th)` in the
+/// θ. Returns `(Dmu3, Dth, Dmuth, Dmu2th)` in the
 /// `Level1ShapeDerivs` layout: `Dmu3` is length-`n`, the other three are
 /// `(n × 1)` (NegBin has one shape param `α = log θ`).
 ///
@@ -278,6 +277,9 @@ impl VarianceFn for NegBinVariance {
     }
     fn d2_variance(&self, _mu: f64) -> f64 {
         2.0 / self.theta
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
     }
     fn set_shape_params(&mut self, params: &[f64]) {
         debug_assert_eq!(

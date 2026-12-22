@@ -13,13 +13,14 @@ use crate::error::{GamrsError, Result};
 use crate::family::bam::BamFamily;
 use crate::family::Family;
 use crate::inner::{CholeskySolver, DesignMatrix, LinearSolver};
+use crate::input::check_response;
 use crate::outer::estimate_theta::EstimateThetaNewton;
 use crate::outer::fast_reml::FastRemlNewton;
 use crate::r_rng::RRng;
 use crate::score::estimate_theta::ThetaNllScore;
 use crate::score::fast_reml::FastRemlGaussianScore;
 use crate::stats::FitStatsSnapshot;
-use crate::traits::{Link, Loss, OuterFit, OuterSolver, VarianceFn};
+use crate::traits::{Link, Loss, OuterFit, OuterSolver, StopReason, VarianceFn};
 
 use super::driver::{LambdaInit, MgcvInit};
 use super::FittedGam;
@@ -43,7 +44,7 @@ where
     V: VarianceFn + Clone,
     Family<L, K, V>: BamFamily,
 {
-    super::check_lengths(x, y, prior_weights)?;
+    check_response(x.nrows(), y, prior_weights)?;
     let w_view = prior_weights.as_ref().map(|w| w.view());
     let prep = match setup_rows(design, x.view(), y.view(), w_view, CHUNK_SIZE) {
         None => design.prepare_with(x, Centring::SweepDrop)?,
@@ -110,10 +111,11 @@ fn fit_gaussian_bam<S: LinearSolver>(
         rho: rho_hat,
         scale: outer.theta[m].exp(),
         edf_total: fit.edf_total,
-        edf_per_term: fit.edf_per_term,
+        edf_per_term: term_edf(&prep, fit.f_diag.view()),
         n,
         n_iters: outer.iterations,
         converged: outer.converged,
+        stop: Some(outer.outer_stop()),
         reml_value: outer.value,
         predictor: prep.predictor,
         vcov,
@@ -287,6 +289,7 @@ fn fit_working(
                 grad_norm: 0.0,
                 iterations: 0,
                 converged: true,
+                stop: StopReason::Converged,
             },
         });
     }
@@ -321,9 +324,7 @@ fn total_dev<F: BamFamily>(
     w: &Array1<f64>,
     theta: &[f64],
 ) -> f64 {
-    (0..y.len())
-        .map(|i| family.dev_resid(y[i], mu[i], w[i], theta))
-        .sum()
+    family.dev_sum(y, mu.view(), w.view(), theta)
 }
 
 /// mgcv's `bgam.fit` for every family but gaussian identity.
@@ -367,13 +368,7 @@ fn fit_pirls_bam<F: BamFamily>(
                 eta = x.dot(c);
             }
             mu = linkinv(&eta);
-            dev = 0.0;
-            for i in 0..n {
-                let (zi, wi) = family.working(y[i], eta[i], mu[i], pw[i], &theta);
-                z[i] = zi;
-                wz[i] = wi;
-                dev += family.dev_resid(y[i], mu[i], pw[i], &theta);
-            }
+            dev = family.working_rows(y, &eta, &mu, &pw, &theta, &mut z, &mut wz);
             if !dev.is_finite() {
                 return Err(GamrsError::InvalidParameter(
                     "bam: non-finite deviance".into(),
@@ -468,7 +463,7 @@ fn fit_pirls_bam<F: BamFamily>(
     let xtwx = x.split().xtwx(wz.view());
     let f = fit.h_inv.dot(&xtwx);
     let edf_total = f.diag().sum();
-    let edf_per_term = term_edf(&prep, &f);
+    let edf_per_term = term_edf(&prep, f.diag());
     let scale = fit.log_phi.exp();
     let vcov_scale = match known_scale {
         Some(phi) => phi,
@@ -488,6 +483,15 @@ fn fit_pirls_bam<F: BamFamily>(
         n,
         n_iters: fit.outer.iterations,
         converged: converged && fit.outer.converged,
+        // bam's own working-model loop wraps the λ search.
+        stop: Some(if converged {
+            fit.outer.outer_stop()
+        } else {
+            crate::traits::OuterStop {
+                reason: StopReason::IterationLimit,
+                grad_norm: fit.outer.grad_norm,
+            }
+        }),
         reml_value: reml + fit.reml_pen,
         predictor: prep.predictor,
         vcov: fit.h_inv * vcov_scale,
@@ -503,16 +507,10 @@ fn fit_pirls_bam<F: BamFamily>(
 }
 
 /// Per-term edf: the trace of `H⁻¹X'WX` over each penalised term's columns.
-fn term_edf(prep: &PreparedDesign, f: &Array2<f64>) -> Array1<f64> {
-    let p = f.nrows();
-    prep.s_list
+fn term_edf(prep: &PreparedDesign, f_diag: ArrayView1<f64>) -> Array1<f64> {
+    prep.s_cols
         .iter()
-        .map(|s_j| {
-            (0..p)
-                .filter(|&r| s_j.row(r).iter().any(|&v| v != 0.0))
-                .map(|r| f[[r, r]])
-                .sum()
-        })
+        .map(|&(a, b)| (a..b).map(|i| f_diag[i]).sum())
         .collect()
 }
 

@@ -42,13 +42,27 @@ impl Loss for Gaussian {
             0.0
         }
     }
-    // `d_loss_dmu` / `d2_loss_dmu` use the trait defaults (Gaussian).
+    fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
+        -2.0 * (y - mu)
+    }
+    fn d2_loss_dmu(&self, _y: f64, _mu: f64) -> f64 {
+        2.0
+    }
     // `fixed_dispersion` returns `None` (σ² is profiled).
 }
 
 impl VarianceFn for ConstantVariance {
     fn variance(&self, _mu: f64) -> f64 {
         1.0
+    }
+    fn d_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d2_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
     }
 }
 

@@ -14,7 +14,10 @@ use crate::family::{
 use crate::fit::{FamilyFit, FittedGam};
 
 use super::fitted::PyFittedGam;
-use super::options::{family_kwargs_passed, reject_no_effect, reject_unused_family_kwargs};
+use super::options::{
+    elf_tau, family_kwargs_passed, negbin_theta, ocat_categories, reject_no_effect,
+    reject_unused_family_kwargs, tweedie_fixed_p,
+};
 use super::{map_err, scat_default_sigma2, DEFAULT_K, SCAT_DEFAULT_NU};
 
 // =============================================================================
@@ -206,12 +209,7 @@ pub(super) fn fit<'py>(
             k,
         )?,
         "negbin" | "nb" => {
-            let theta_val = theta.unwrap_or(2.0);
-            if theta_val <= 0.0 {
-                return Err(PyValueError::new_err(format!(
-                    "negbin theta must be > 0; got theta={theta_val}"
-                )));
-            }
+            let theta_val = negbin_theta(theta)?;
             fit_dispatch_design(py, negbin_log(theta_val), x_view, y_view, w_view, design, k)?
         }
         "tdist" | "scat" => {
@@ -246,11 +244,7 @@ pub(super) fn fit<'py>(
                     k,
                 )?,
                 Some(p_val) => {
-                    if !(1.0 < p_val && p_val < 2.0) {
-                        return Err(PyValueError::new_err(format!(
-                            "tweedie fixed p must be in (1, 2); got tweedie_p={p_val}"
-                        )));
-                    }
+                    let p_val = tweedie_fixed_p(p_val)?;
                     fit_dispatch_design(
                         py,
                         tweedie_log_fixed_p(p_val, phi_val),
@@ -264,16 +258,7 @@ pub(super) fn fit<'py>(
             }
         }
         "ocat" => {
-            let n_cats = r.ok_or_else(|| {
-                PyValueError::new_err(
-                    "family='ocat' requires r=K (number of ordered categories, K >= 3)",
-                )
-            })?;
-            if n_cats < 3 {
-                return Err(PyValueError::new_err(format!(
-                    "ocat requires r >= 3, got r={n_cats}"
-                )));
-            }
+            let n_cats = ocat_categories(r)?;
             let thresholds = Array1::<f64>::zeros(n_cats - 2);
             fit_dispatch_design(
                 py,
@@ -286,12 +271,7 @@ pub(super) fn fit<'py>(
             )?
         }
         "elf" | "quantile" => {
-            let tau_val = tau.unwrap_or(0.5);
-            if !(0.0 < tau_val && tau_val < 1.0) {
-                return Err(PyValueError::new_err(format!(
-                    "elf/quantile tau must be in (0, 1); got tau={tau_val}"
-                )));
-            }
+            let tau_val = elf_tau(tau)?;
             let sigma_val = elf_sigma.unwrap_or(0.0);
             let lambda_val = elf_lambda.unwrap_or(0.0);
             fit_dispatch_design(

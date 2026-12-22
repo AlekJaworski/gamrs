@@ -38,6 +38,7 @@ from ._fitter_terms import (  # noqa: F401
     _resolve_col,
     _resolve_term_cols,
     _term_ks,
+    check_inputs,
     _term_label,
     cap_k_at_distinct_values,
     check_basis_name,
@@ -118,8 +119,8 @@ class Gam(GamTerms, GamAutoK, GamPrediction, GamAttributes, GamPersistence):
     penalty, on the directions its own penalty leaves unpenalised, so REML can
     shrink the whole term to zero. ``lambda_`` gains that penalty's λ after
     each term's own. REML only; ``method="bam"`` raises and ``"fREML"`` warns
-    and fits by REML. Random effects and gamrs's thin-plate terms already have
-    full-rank penalties and get no extra one.
+    and fits by REML. Random effects already have a full-rank penalty and get
+    no extra one.
 
     Compatible with the v0.x ``mgcv_rust.Gam`` API surface; a textual
     substitution of ``from mgcv_rust import Gam`` → ``from gamrs import Gam``
@@ -458,10 +459,11 @@ class Gam(GamTerms, GamAutoK, GamPrediction, GamAttributes, GamPersistence):
     def _fit_impl(self, X: ArrayLike, y: ArrayLike, sample_weight: Any) -> "Gam":
         X_arr, cols = to_2d_with_columns(X, self.predictors)
         y_arr = to_1d_array(y, name="y")
-        if X_arr.shape[0] != y_arr.shape[0]:
-            raise ValueError(
-                f"X has {X_arr.shape[0]} rows but y has {y_arr.shape[0]} elements"
-            )
+        w_arr = (
+            None if sample_weight is None
+            else to_1d_array(sample_weight, name="sample_weight")
+        )
+        check_inputs(X_arr, y_arr, w_arr, cols, self.terms)
 
         if self.predictors is None:
             self.predictors = cols
@@ -515,18 +517,7 @@ class Gam(GamTerms, GamAutoK, GamPrediction, GamAttributes, GamPersistence):
         self._effective_predictors = list(cols)
         self.X = X_arr
         self.y = y_arr
-
-        # Coerce sample_weight.
-        if sample_weight is not None:
-            w_arr = to_1d_array(sample_weight, name="sample_weight")
-            if w_arr.shape[0] != X_arr.shape[0]:
-                raise ValueError(
-                    f"sample_weight has {w_arr.shape[0]} elements but X has "
-                    f"{X_arr.shape[0]} rows"
-                )
-            self.sample_weight = w_arr
-        else:
-            self.sample_weight = None
+        self.sample_weight = w_arr
 
         x_2d = np.ascontiguousarray(X_arr, dtype=np.float64)
 

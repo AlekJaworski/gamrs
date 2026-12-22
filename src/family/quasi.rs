@@ -41,6 +41,14 @@ impl Loss for QuasiPoisson {
         let two_pi = 2.0 * std::f64::consts::PI;
         -0.5 * (two_pi * scale).ln()
     }
+    /// mgcv's quasi `ls`: row `i` at scale `φ/wᵢ`, zero-weight rows dropped.
+    fn weighted_saturated_log_lik(&self, y: f64, w: f64, scale: f64) -> f64 {
+        if w > 0.0 {
+            self.saturated_log_lik(y, scale / w)
+        } else {
+            0.0
+        }
+    }
     fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
         Poisson.d_loss_dmu(y, mu)
     }
@@ -88,6 +96,14 @@ impl Loss for QuasiBinomial {
     fn saturated_log_lik(&self, _y: f64, scale: f64) -> f64 {
         let two_pi = 2.0 * std::f64::consts::PI;
         -0.5 * (two_pi * scale).ln()
+    }
+    /// mgcv's quasi `ls`: row `i` at scale `φ/wᵢ`, zero-weight rows dropped.
+    fn weighted_saturated_log_lik(&self, y: f64, w: f64, scale: f64) -> f64 {
+        if w > 0.0 {
+            self.saturated_log_lik(y, scale / w)
+        } else {
+            0.0
+        }
     }
     fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
         Bernoulli.d_loss_dmu(y, mu)

@@ -26,6 +26,7 @@ pub use magic::Magic;
 pub use mgcv_newton::MgcvNewton;
 
 use step::inf_norm;
+pub(crate) use step::{nothing_left_to_gain, project_onto_box};
 
 use crate::error::Result;
 use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};
@@ -404,7 +405,7 @@ impl Default for FellnerSchallOpts {
 pub fn fellner_schall_minimize<I, S>(
     inner: &I,
     s_list: &[Array2<f64>],
-    rank_s_list: &[usize],
+    log_det_s: &crate::score::penalty_det::PenaltyLogDet,
     rho0: Array1<f64>,
     phi_fn: impl Fn(&crate::inner::GaussianInnerFit<S>, f64) -> f64,
     value_at: impl Fn(&Array1<f64>, &crate::inner::GaussianInnerFit<S>) -> Result<f64>,
@@ -417,7 +418,6 @@ where
 {
     let m = s_list.len();
     debug_assert_eq!(rho0.len(), m);
-    debug_assert_eq!(rank_s_list.len(), m);
     let log_lo = opts.lambda_bounds.0.ln();
     let log_hi = opts.lambda_bounds.1.ln();
 
@@ -426,6 +426,7 @@ where
         rho[k] = rho[k].clamp(log_lo, log_hi);
     }
     let mut warm_beta: Option<Array1<f64>> = None;
+    let mut grad_norm = f64::NAN;
     // Guards only zero: at large λ both sides of the ratio are legitimately tiny.
     let tiny = f64::MIN_POSITIVE;
 
@@ -458,18 +459,18 @@ where
         let phi = phi_fn(&fit, edf);
 
         // Compute the FS step per smooth and the max |log change|.
+        let log_det_s = log_det_s.eval(&rho)?;
         let mut max_change = 0.0_f64;
         let mut new_rho = rho.clone();
         let mut g = vec![0.0_f64; m];
         for i in 0..m {
             let s_i = &s_list[i];
             let lambda_i = rho[i].exp().max(1e-20);
-            let rank_i = rank_s_list[i] as f64;
             // β' S_i β
             let s_beta = s_i.dot(&fit.beta);
             let bsb_raw: f64 = fit.beta.iter().zip(s_beta.iter()).map(|(a, b)| a * b).sum();
             let bsb = bsb_raw.max(tiny);
-            let num_raw = rank_i / lambda_i - tr[i];
+            let num_raw = log_det_s.grad[i] / lambda_i - tr[i];
             g[i] = 0.5 * lambda_i * (bsb_raw / phi - num_raw);
             let num = num_raw.max(tiny);
             let log_ratio_raw = (phi * num / bsb).ln();
@@ -480,6 +481,7 @@ where
         }
         let g_tol = opts.grad_tol * (value_at(&rho, &fit)?.abs() + 1.0);
         let settled = (0..m).all(|i| (new_rho[i] - rho[i]).abs() < opts.tol || g[i].abs() < g_tol);
+        grad_norm = g.iter().fold(0.0_f64, |a, gi| a.max(gi.abs()));
         rho = new_rho;
         warm_beta = Some(fit.beta.clone());
 
@@ -488,9 +490,10 @@ where
                 theta: rho,
                 // Not tracked here; the caller scores the returned λ.
                 value: f64::NAN,
-                grad_norm: max_change,
+                grad_norm,
                 iterations: iter + 1,
                 converged: true,
+                stop: crate::traits::StopReason::Converged,
             });
         }
     }
@@ -500,9 +503,10 @@ where
     Ok(OuterFit {
         theta: rho,
         value: f64::NAN,
-        grad_norm: f64::NAN,
+        grad_norm,
         iterations: opts.max_iters,
         converged: false,
+        stop: crate::traits::StopReason::IterationLimit,
     })
 }
 

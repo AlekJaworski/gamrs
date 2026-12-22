@@ -58,6 +58,44 @@ impl Loss for TDist {
         (self.nu + 1.0) * (1.0 + r * r / (self.nu * self.sigma2)).ln()
     }
 
+    /// Unweighted rows share one `ln` per eight: `Σ ln aᵢ = ln Π aᵢ`.
+    fn deviance_sum(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        mu: ndarray::ArrayView1<f64>,
+        prior_w: ndarray::ArrayView1<f64>,
+    ) -> f64 {
+        let per_row = |y: &[f64], mu: &[f64], w: &[f64]| -> f64 {
+            (0..y.len())
+                .map(|i| w[i] * self.deviance_per_obs(y[i], mu[i]))
+                .sum()
+        };
+        let (Some(y), Some(mu), Some(w)) = (y.as_slice(), mu.as_slice(), prior_w.as_slice()) else {
+            return (0..y.len())
+                .map(|i| prior_w[i] * self.deviance_per_obs(y[i], mu[i]))
+                .sum();
+        };
+        if w.iter().any(|&v| v != 1.0) {
+            return per_row(y, mu, w);
+        }
+        let q = 1.0 / (self.nu * self.sigma2);
+        let mut logs = 0.0;
+        let mut rows = 0.0;
+        for ((y, mu), w) in y.chunks(8).zip(mu.chunks(8)).zip(w.chunks(8)) {
+            let mut prod = 1.0;
+            for (y, mu) in y.iter().zip(mu) {
+                let r = y - mu;
+                prod *= 1.0 + r * r * q;
+            }
+            if prod.is_finite() {
+                logs += prod.ln();
+            } else {
+                rows += per_row(y, mu, w);
+            }
+        }
+        (self.nu + 1.0) * logs + rows
+    }
+
     /// Saturated log-lik per observation: `log Γ((ν+1)/2) - log Γ(ν/2)
     /// - 0.5 log(π·ν·σ²)` — independent of y (scat is location-scale, so
     /// the saturated density is constant in the response). The `_scale`
@@ -153,15 +191,13 @@ impl Loss for TDist {
     /// call site (`lib.rs:1162`) and the regular outer-fit path both pass
     /// `1e-8` to `fit_pirls_tdist`. gamrs's PirlsOpts default of `1e-9`
     /// stops one decimal later than v0.x, leaving a residual β-gap that
-    /// flows through Layer-3 into the score-formula's `log|H|`. Same
-    /// convention as ocat (commit `4c95a72`).
+    /// flows through Layer-3 into the score-formula's `log|H|`.
     fn pirls_dev_rel_tol(&self) -> f64 {
         1.0e-8
     }
 
-    // NOTE on `score_rank_adjustment`: TDist keeps the trait default `0` —
-    // the mathematically correct positive-eigenvalue count from
-    // `rank_and_log_pseudo_det`. An `-1` override rode in on an unrelated
+    // The score takes each penalty's rank as `rank_and_log_pseudo_det`
+    // counts it. A rank-minus-one override rode in on an unrelated
     // tensor-dispatch commit (`fa3df55`, labelled EXPERIMENTAL) and stayed
     // for three months. It is not a free constant: `log|λS|₊` contributes
     // `-½·rank·ρ` to the score, so dropping the rank by one tilts the whole
@@ -230,43 +266,37 @@ impl Loss for TDist {
         let w_exp = (nu + 1.0) / ((nu + 3.0) * sigma2);
         let mut w = Array1::<f64>::zeros(n);
         let mut z = Array1::<f64>::zeros(n);
-        for i in 0..n {
-            let r = y[i] - mu[i];
-            let r2 = r * r;
-            let s = q + r2;
-            // mgcv R `gam.fit4.r:368-370` (the `scat`/`Dd` IRLS):
-            //   w  = ½·Dmu2,            z = η − Dmu/Dmu2.
-            // Dmu  = −2(ν+1)·r / s,     Dmu2 = 2(ν+1)(νσ² − r²) / s².
-            // Identity link → dμ/dη = 1, d²μ/dη² = 0, so the η-coord weight
-            // collapses to ½·Dmu2.
-            let dmu = -2.0 * (nu + 1.0) * r / s;
-            let dmu2 = 2.0 * (nu + 1.0) * (q - r2) / (s * s);
-            let w_obs = 0.5 * dmu2;
-            if w_obs > 1e-12 && w_obs.is_finite() {
-                // Core row: observed Newton step.
-                w[i] = prior_w[i] * w_obs;
-                z[i] = eta[i] - dmu / dmu2;
-            } else {
-                // Outlier row (`|r| ≥ √(νσ²)` ⇒ observed curvature ≤ 0).
-                //
-                // The PRIOR code paired the expected weight with the *Fisher*
-                // response `z = η + r`, giving working response
-                // `W(z − η) = w_exp·r`, whose IRLS fixed point is
-                // `λSβ = X'·w_exp·r ≠ X'·(−½·Dmu)` — it pulls outliers TOWARD
-                // y (Gaussian-like), destroying scat's robustness and
-                // inflating the fit above the Gaussian one
-                // (`data/SCAT_PARITY_BUG.md`). The correct response uses the
-                // EXPECTED-info Newton step `z = η − Dmu/EDmu2`, i.e.
-                // `z = η − ½·Dmu/w_exp`, so `W(z − η) = w_exp·(−½·Dmu/w_exp)
-                // = −½·Dmu` — the SAME penalised-deviance gradient term as the
-                // core rows. The fixed point is then the true stationary point
-                // `λSβ = X'·(−½·Dmu)` (mgcv `gam.fit4.r`: the `wz = Wη − ½·Dmu`
-                // form preserves `−½·Dmu` regardless of the weight), while the
-                // positive `w_exp` keeps `X'WX + λS` factorisable.
-                w[i] = prior_w[i] * w_exp;
-                z[i] = eta[i] - 0.5 * dmu / w_exp;
-            }
-        }
+        // Both branches are computed and one kept, so the loop vectorises.
+        ndarray::Zip::from(&mut w)
+            .and(&mut z)
+            .and(y)
+            .and(mu)
+            .and(eta)
+            .and(prior_w)
+            .for_each(|w, z, &y, &mu, &eta, &prior_w| {
+                let r = y - mu;
+                let r2 = r * r;
+                let s = q + r2;
+                // mgcv R `gam.fit4.r:368-370` (the `scat`/`Dd` IRLS):
+                //   w  = ½·Dmu2,            z = η − Dmu/Dmu2.
+                // Dmu  = −2(ν+1)·r / s,     Dmu2 = 2(ν+1)(νσ² − r²) / s².
+                // Identity link → dμ/dη = 1, d²μ/dη² = 0, so the η-coord weight
+                // collapses to ½·Dmu2.
+                let dmu = -2.0 * (nu + 1.0) * r / s;
+                let dmu2 = 2.0 * (nu + 1.0) * (q - r2) / (s * s);
+                let w_obs = 0.5 * dmu2;
+                // Core row: observed Newton step. Outlier row (`|r| ≥ √(νσ²)` ⇒
+                // observed curvature ≤ 0): the expected weight, with the
+                // EXPECTED-info Newton response `z = η − ½·Dmu/w_exp`. Then
+                // `W(z − η) = −½·Dmu` on both kinds of row, so the fixed point
+                // is the true stationary point `λSβ = X'·(−½·Dmu)` (mgcv
+                // `gam.fit4.r`: `wz = Wη − ½·Dmu`). The Fisher response
+                // `z = η + r` would pull outliers toward y and lose scat's
+                // robustness.
+                let core = w_obs > 1e-12 && w_obs.is_finite();
+                *w = prior_w * if core { w_obs } else { w_exp };
+                *z = eta - if core { dmu / dmu2 } else { 0.5 * dmu / w_exp };
+            });
         Some((w, z))
     }
 
@@ -333,8 +363,7 @@ impl Loss for TDist {
     /// `∂ν/∂θ_1 = ν − 2`, `∂q/∂θ_1 = σ²·(ν − 2)` (= `qs_theta1` below).
     ///
     /// The `dmu3` / `dth` / `dmuth` / `dmu2th` arrays already incorporate
-    /// the per-row prior weight (same convention as ocat —
-    /// `family/ocat.rs::ocat_dd_level1`; mgcv `efam.r:2814-2832`).
+    /// the per-row prior weight (mgcv `efam.r:2814-2832`).
     fn level1_shape_derivatives(
         &self,
         y: ndarray::ArrayView1<f64>,
@@ -576,6 +605,15 @@ impl VarianceFn for TVariance {
     /// Constant variance σ² (NOT μ-dependent — t is location-scale).
     fn variance(&self, _mu: f64) -> f64 {
         self.sigma2
+    }
+    fn d_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d2_variance(&self, _mu: f64) -> f64 {
+        0.0
+    }
+    fn d3_variance(&self, _mu: f64) -> f64 {
+        0.0
     }
     fn set_shape_params(&mut self, params: &[f64]) {
         // Sync `sigma2` from the first transformed param (log σ²). Ignores
