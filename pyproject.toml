@@ -63,7 +63,7 @@ testpaths = ["tests/python"]
 #   smoke  — fast API + regression guards (sub-second)
 #   parity — mgcv reference parity over all families (high coverage)
 #   slow   — large-n parity fixtures, deselected by default
-# Default run = smoke + parity. Full battery: pytest -m "smoke or parity or slow".
+# Default run = smoke + parity. Full battery: pytest -m "".
 addopts = "-m 'not slow' -q"
 markers = [
     "smoke: fast essential correctness + regression guards",

@@ -16,7 +16,7 @@ Run tiers:
 
     pytest tests/python                       # smoke + parity (default)
     pytest tests/python -m smoke              # fast tier only
-    pytest tests/python -m "smoke or parity or slow"   # everything
+    pytest tests/python -m ""                 # everything, as CI does
 """
 
 from __future__ import annotations
