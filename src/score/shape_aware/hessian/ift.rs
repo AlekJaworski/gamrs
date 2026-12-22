@@ -457,12 +457,18 @@ where
             m[[i, 2]] = (3.0 * g2 * g2 - g1 * g3) / g1.powi(5);
             m[[i, 3]] = (10.0 * g1 * g2 * g3 - g1 * g1 * g4 - 15.0 * g2.powi(3)) / g1.powi(7);
         }
-        let col = |k: usize| m.column(k).to_owned();
-        let (m1, m2, m3, m4) = (col(0), col(1), col(2), col(3));
         let wt = |i: usize| prior_w_view.as_ref().map_or(1.0, |w| w[i]);
         let d1 = Array1::from_shape_fn(n, |i| wt(i) * family.loss.d_loss_dmu(self.y[i], fit.mu[i]));
         let d2 =
             Array1::from_shape_fn(n, |i| wt(i) * family.loss.d2_loss_dmu(self.y[i], fit.mu[i]));
+        // Identity link: η is μ, and every array is already the answer.
+        if m.outer_iter()
+            .all(|r| r[0] == 1.0 && r[1] == 0.0 && r[2] == 0.0 && r[3] == 0.0)
+        {
+            return (lv1.clone(), lv2.clone(), d1, d2);
+        }
+        let col = |k: usize| m.column(k).to_owned();
+        let (m1, m2, m3, m4) = (col(0), col(1), col(2), col(3));
         let dmu_arr = &d1 * &m1;
         let dmu2_arr = &d2 * &m1 * &m1 + &d1 * &m2;
         let eta3 = |d3: ndarray::ArrayView1<f64>,

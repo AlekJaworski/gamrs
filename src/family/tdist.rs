@@ -266,43 +266,37 @@ impl Loss for TDist {
         let w_exp = (nu + 1.0) / ((nu + 3.0) * sigma2);
         let mut w = Array1::<f64>::zeros(n);
         let mut z = Array1::<f64>::zeros(n);
-        for i in 0..n {
-            let r = y[i] - mu[i];
-            let r2 = r * r;
-            let s = q + r2;
-            // mgcv R `gam.fit4.r:368-370` (the `scat`/`Dd` IRLS):
-            //   w  = ½·Dmu2,            z = η − Dmu/Dmu2.
-            // Dmu  = −2(ν+1)·r / s,     Dmu2 = 2(ν+1)(νσ² − r²) / s².
-            // Identity link → dμ/dη = 1, d²μ/dη² = 0, so the η-coord weight
-            // collapses to ½·Dmu2.
-            let dmu = -2.0 * (nu + 1.0) * r / s;
-            let dmu2 = 2.0 * (nu + 1.0) * (q - r2) / (s * s);
-            let w_obs = 0.5 * dmu2;
-            if w_obs > 1e-12 && w_obs.is_finite() {
-                // Core row: observed Newton step.
-                w[i] = prior_w[i] * w_obs;
-                z[i] = eta[i] - dmu / dmu2;
-            } else {
-                // Outlier row (`|r| ≥ √(νσ²)` ⇒ observed curvature ≤ 0).
-                //
-                // The PRIOR code paired the expected weight with the *Fisher*
-                // response `z = η + r`, giving working response
-                // `W(z − η) = w_exp·r`, whose IRLS fixed point is
-                // `λSβ = X'·w_exp·r ≠ X'·(−½·Dmu)` — it pulls outliers TOWARD
-                // y (Gaussian-like), destroying scat's robustness and
-                // inflating the fit above the Gaussian one
-                // (`data/SCAT_PARITY_BUG.md`). The correct response uses the
-                // EXPECTED-info Newton step `z = η − Dmu/EDmu2`, i.e.
-                // `z = η − ½·Dmu/w_exp`, so `W(z − η) = w_exp·(−½·Dmu/w_exp)
-                // = −½·Dmu` — the SAME penalised-deviance gradient term as the
-                // core rows. The fixed point is then the true stationary point
-                // `λSβ = X'·(−½·Dmu)` (mgcv `gam.fit4.r`: the `wz = Wη − ½·Dmu`
-                // form preserves `−½·Dmu` regardless of the weight), while the
-                // positive `w_exp` keeps `X'WX + λS` factorisable.
-                w[i] = prior_w[i] * w_exp;
-                z[i] = eta[i] - 0.5 * dmu / w_exp;
-            }
-        }
+        // Both branches are computed and one kept, so the loop vectorises.
+        ndarray::Zip::from(&mut w)
+            .and(&mut z)
+            .and(y)
+            .and(mu)
+            .and(eta)
+            .and(prior_w)
+            .for_each(|w, z, &y, &mu, &eta, &prior_w| {
+                let r = y - mu;
+                let r2 = r * r;
+                let s = q + r2;
+                // mgcv R `gam.fit4.r:368-370` (the `scat`/`Dd` IRLS):
+                //   w  = ½·Dmu2,            z = η − Dmu/Dmu2.
+                // Dmu  = −2(ν+1)·r / s,     Dmu2 = 2(ν+1)(νσ² − r²) / s².
+                // Identity link → dμ/dη = 1, d²μ/dη² = 0, so the η-coord weight
+                // collapses to ½·Dmu2.
+                let dmu = -2.0 * (nu + 1.0) * r / s;
+                let dmu2 = 2.0 * (nu + 1.0) * (q - r2) / (s * s);
+                let w_obs = 0.5 * dmu2;
+                // Core row: observed Newton step. Outlier row (`|r| ≥ √(νσ²)` ⇒
+                // observed curvature ≤ 0): the expected weight, with the
+                // EXPECTED-info Newton response `z = η − ½·Dmu/w_exp`. Then
+                // `W(z − η) = −½·Dmu` on both kinds of row, so the fixed point
+                // is the true stationary point `λSβ = X'·(−½·Dmu)` (mgcv
+                // `gam.fit4.r`: `wz = Wη − ½·Dmu`). The Fisher response
+                // `z = η + r` would pull outliers toward y and lose scat's
+                // robustness.
+                let core = w_obs > 1e-12 && w_obs.is_finite();
+                *w = prior_w * if core { w_obs } else { w_exp };
+                *z = eta - if core { dmu / dmu2 } else { 0.5 * dmu / w_exp };
+            });
         Some((w, z))
     }
 
