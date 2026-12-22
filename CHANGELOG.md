@@ -66,6 +66,15 @@ is locked. Versions correspond to the published PyPI wheels.
   fitted with the wrong weights. `LogitLink` had no third or fourth derivative;
   no fit used them.
 
+- **Scaled-t fits are faster.** On 6,000 rows, CPU cycles against the previous
+  build: one-smooth fits take about 39% fewer under `REML` and 30% fewer under
+  `fREML`; an 11-term `REML` fit takes about 26% fewer. The outer Hessian
+  solves once where it solved for every pair of smoothing parameters, the
+  inner fit computes each deviance once, and the Hessian's cross-products run
+  in cache-sized blocks. Of 352 comparison fits the 276 outside scaled t,
+  Tweedie and `ocat` are bit-identical; predictions of the others move by at
+  most 3e-6 of their largest value.
+
 ### Fixed
 
 - **Weighted `quasipoisson` and `quasibinomial` fits are mgcv's.** Their
