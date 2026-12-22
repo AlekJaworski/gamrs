@@ -94,14 +94,28 @@ pub struct DesignMatrix(Arc<DesignData>);
 struct DesignData {
     x: Array2<f64>,
     split: OnceLock<Option<ColumnSplit>>,
+    /// `X'WX` by [`weighted_gram`], see [`DesignMatrix::with_fast_products`].
+    fast: bool,
 }
 
 impl DesignMatrix {
     pub fn new(x: Array2<f64>) -> Self {
+        Self::build(x, false)
+    }
+
+    fn build(x: Array2<f64>, fast: bool) -> Self {
         Self(Arc::new(DesignData {
             x,
             split: OnceLock::new(),
+            fast,
         }))
+    }
+
+    /// The same matrix with faster dense products that round differently.
+    /// For a family whose search has been checked against mgcv with them: the
+    /// last digits of `X'WX` can decide where a search stops.
+    pub(crate) fn with_fast_products(&self) -> Self {
+        Self::build(self.0.x.clone(), true)
     }
 
     pub(crate) fn split(&self) -> SplitDesign<'_> {
@@ -110,6 +124,7 @@ impl DesignMatrix {
         SplitDesign {
             x,
             split: split.as_ref().map(Cow::Borrowed),
+            fast: self.0.fast,
         }
     }
 }
@@ -185,6 +200,7 @@ fn weighted_gram(x: ArrayView2<f64>, w: ArrayView1<f64>) -> Array2<f64> {
 pub(crate) struct SplitDesign<'a> {
     x: ArrayView2<'a, f64>,
     split: Option<Cow<'a, ColumnSplit>>,
+    fast: bool,
 }
 
 impl<'a> SplitDesign<'a> {
@@ -193,6 +209,7 @@ impl<'a> SplitDesign<'a> {
         Self {
             x,
             split: ColumnSplit::of(x).map(Cow::Owned),
+            fast: false,
         }
     }
 
@@ -210,7 +227,7 @@ impl<'a> SplitDesign<'a> {
         w: ArrayView1<f64>,
         z: ArrayView1<f64>,
     ) -> (Array2<f64>, Array1<f64>) {
-        if self.split.is_none() {
+        if self.split.is_none() && !self.fast {
             let xtw = super::weighted_xt_view(self.x, w);
             return (xtw.dot(&self.x), xtw.dot(&z));
         }
@@ -220,6 +237,9 @@ impl<'a> SplitDesign<'a> {
     /// `X' diag(w) X`.
     pub(crate) fn xtwx(&self, w: ArrayView1<f64>) -> Array2<f64> {
         let Some(s) = &self.split else {
+            if self.fast {
+                return weighted_gram(self.x, w);
+            }
             return super::weighted_xt_view(self.x, w).dot(&self.x);
         };
         let p = self.x.ncols();
@@ -490,6 +510,7 @@ mod tests {
         let dense = SplitDesign {
             x: x.view(),
             split: None,
+            fast: false,
         };
         for (lev_s, lev_d) in xs
             .penalty_leverages(a_sym.view(), &s_list, &blocks)

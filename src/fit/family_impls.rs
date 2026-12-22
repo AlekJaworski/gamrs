@@ -348,7 +348,7 @@ fn scat_initial_weights(y: ArrayView1<f64>, nu: f64, sigma2: f64) -> Array1<f64>
 impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, TVariance, S> for TDist {
     fn fit_from_prep_canonical(
         family: Family<Self, IdentityLink, TVariance>,
-        prep: PreparedDesign,
+        mut prep: PreparedDesign,
         x: ArrayView2<f64>,
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
@@ -382,6 +382,7 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, TVariance, S> for TDist 
         };
         let init_sigma2_std = init_sigma2 / (s * s);
 
+        prep.x_design = prep.x_design.with_fast_products();
         let n_terms = prep.s_list.len();
         let mp = prep.mp;
         let rho_init = MgcvInit {
