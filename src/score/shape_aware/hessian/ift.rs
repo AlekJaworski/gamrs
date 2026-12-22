@@ -348,7 +348,7 @@ where
         let mut ai_a1: Vec<Array2<f64>> = Vec::with_capacity(ntot);
         for k in 0..ntot {
             // A_1[k] = X' diag(w1[:, k]) X + (λ_k·S_k if k < M)
-            let mut a1_k = xs.xtwx(w1.column(k));
+            let mut a1_k = xs.xtwx_blocked(w1.column(k));
             if k < n_terms {
                 let lam = lambda[k];
                 a1_k = a1_k + lam * &self.s_list[k];

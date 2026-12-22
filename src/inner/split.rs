@@ -134,6 +134,53 @@ impl std::fmt::Debug for DesignMatrix {
     }
 }
 
+/// `X' diag(w) X`, a block of rows at a time so that the weighted copy stays in
+/// cache, and only the blocks on or above the diagonal, then mirrored.
+fn weighted_gram(x: ArrayView2<f64>, w: ArrayView1<f64>) -> Array2<f64> {
+    /// Elements of the weighted copy: 128 KiB.
+    const BLOCK: usize = 16 * 1024;
+    const COLS: usize = 24;
+    let (n, p) = x.dim();
+    let mut out = Array2::<f64>::zeros((p, p));
+    if n == 0 || p == 0 {
+        return out;
+    }
+    let x = x.as_standard_layout();
+    let rows = (BLOCK / p).clamp(64, 2048).min(n);
+    let mut buf = Array2::<f64>::zeros((rows, p));
+    for start in (0..n).step_by(rows) {
+        let end = (start + rows).min(n);
+        let xb = x.slice(s![start..end, ..]);
+        let from = xb.as_slice().expect("standard layout").chunks_exact(p);
+        let to = buf
+            .as_slice_mut()
+            .expect("standard layout")
+            .chunks_exact_mut(p);
+        for ((o, r), &wr) in to.zip(from).zip(w.slice(s![start..end])) {
+            for (o, &v) in o.iter_mut().zip(r) {
+                *o = v * wr;
+            }
+        }
+        let wx = buf.slice(s![..end - start, ..]);
+        for c in (0..p).step_by(COLS) {
+            let e = (c + COLS).min(p);
+            ndarray::linalg::general_mat_mul(
+                1.0,
+                &xb.slice(s![.., c..e]).t(),
+                &wx.slice(s![.., c..]),
+                1.0,
+                &mut out.slice_mut(s![c..e, c..]),
+            );
+        }
+    }
+    for i in 0..p {
+        for j in 0..i {
+            out[[i, j]] = out[[j, i]];
+        }
+    }
+    out
+}
+
 /// A borrowed design matrix plus, when it pays, its dense/sparse column split.
 pub(crate) struct SplitDesign<'a> {
     x: ArrayView2<'a, f64>,
@@ -211,6 +258,16 @@ impl<'a> SplitDesign<'a> {
             }
         }
         out
+    }
+
+    /// [`Self::xtwx`], faster on a wide dense design and rounded differently.
+    /// For the outer Hessian, which steers the search; the fit and the score
+    /// keep `xtwx`, whose last digits can decide where a search stops.
+    pub(crate) fn xtwx_blocked(&self, w: ArrayView1<f64>) -> Array2<f64> {
+        if self.split.is_some() {
+            return self.xtwx(w);
+        }
+        weighted_gram(self.x, w)
     }
 
     /// `X · v`.
@@ -406,6 +463,7 @@ mod tests {
 
         let wx = &x * &w.view().insert_axis(Axis(1));
         assert!(max_abs(&xs.xtwx(w.view()), &x.t().dot(&wx)) < 1e-12);
+        assert!(max_abs(&weighted_gram(x.view(), w.view()), &x.t().dot(&wx)) < 1e-12);
         assert!((&xs.dot_vec(b.view()) - &x.dot(&b))
             .iter()
             .all(|d| d.abs() < 1e-12));
