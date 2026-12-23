@@ -176,6 +176,29 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
     }
 }
 
+/// `β + (A + μI)⁻¹·grad` at the `μ` on a grid of tens where the objective is
+/// lowest, and the objective there, if that is below `obj`. The objective is convex, so where the
+/// iteration ends does not depend on the damping.
+fn damped_step(
+    a: &Array2<f64>,
+    grad: &Array1<f64>,
+    beta: &Array1<f64>,
+    obj: f64,
+    objective: impl Fn(&Array1<f64>) -> f64,
+) -> Option<(Array1<f64>, f64)> {
+    let top = a.diag().iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let trials = (-14..=4).filter_map(|e| {
+        let mut damped = a.clone();
+        damped.diag_mut().mapv_inplace(|v| v + top * 10f64.powi(e));
+        let chol = damped.cholesky(ndarray_linalg::UPLO::Lower).ok()?;
+        let z = chol_forward_solve(&chol, grad.view());
+        let trial = beta + &chol_back_solve(&chol, z.view());
+        let value = objective(&trial);
+        (value < obj).then_some((trial, value))
+    });
+    trials.min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 impl<S: LinearSolver> ArmijoElfInner<S> {
     fn prior_weight(&self, i: usize) -> f64 {
         self.prior_weights.as_ref().map_or(1.0, |w| w[i])
@@ -258,7 +281,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             let grad = self.x_design.t().dot(&g) - s_total.dot(&beta) * lambda_pen;
             let chol_trial = match a.cholesky(ndarray_linalg::UPLO::Lower) {
                 Ok(c) => c,
-                Err(_) => cholesky_with_safety_ridge(a, "ELF")?,
+                Err(_) => cholesky_with_safety_ridge(a.clone(), "ELF")?,
             };
             let z = chol_forward_solve(&chol_trial, grad.view());
             let direction = chol_back_solve(&chol_trial, z.view());
@@ -281,9 +304,19 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
                 }
                 alpha *= 0.5;
             }
+            // At the minimum, rounding refuses every step. Short of it, a row
+            // whose weight has gone to 0 leaves `A` near singular along a
+            // coefficient only that row informs: the Newton step is too long
+            // for any halving, or crawls.
+            let short_of_minimum = grad.dot(&direction) > 1e-7 * (1.0 + obj_cur.abs());
+            if short_of_minimum && (!accepted || alpha < 0.125) {
+                let best = if accepted { obj_new } else { obj_cur };
+                if let Some((b, obj)) = damped_step(&a, &grad, &beta, best, elf_pen_deviance) {
+                    (beta_new, obj_new) = (b, obj);
+                    accepted = true;
+                }
+            }
             if !accepted {
-                // No descent direction found — declare convergence by
-                // stagnation (matches v0.x).
                 converged = true;
                 break;
             }
