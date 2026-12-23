@@ -211,6 +211,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         // s_total absorbs `Σ_j λ_j S_j`; keep `lambda_pen = 1` to match
         // the single-smooth algebra below verbatim.
         let lambda_pen = 1.0_f64;
+        let xs = self.x_design.split();
         let n = self.x_design.nrows();
         let p = self.x_design.ncols();
         let tau = self.family.loss.tau;
@@ -238,7 +239,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
 
         // Penalised ELF deviance — the Armijo objective.
         let elf_pen_deviance = |b: &Array1<f64>| -> f64 {
-            let eta_t = self.x_design.dot(b);
+            let eta_t = xs.dot_vec(b.view());
             let mut total = 0.0_f64;
             for i in 0..n {
                 let d =
@@ -259,7 +260,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
 
         for outer_iter in 0..self.opts.max_iters {
             iter = outer_iter + 1;
-            let eta: Array1<f64> = self.x_design.dot(&beta);
+            let eta: Array1<f64> = xs.dot_vec(beta.view());
 
             // Per-obs working pieces. Saturation-safe (qgam elf.R:159-162):
             //   w_i goes to 0 at saturation; we use the working-gradient
@@ -276,7 +277,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             }
 
             // X'WX + λ_pen S + ridge.
-            let mut a = self.x_design.split().xtwx(w.view());
+            let mut a = xs.xtwx(w.view());
             add_penalty(&mut a, &s_total, lambda_pen);
 
             // Newton direction on the penalised objective: A·Δ = X'g − Sβ.
@@ -284,7 +285,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             // safety ridge r then becomes an extra penalty r·|β|² at the fixed
             // point. The ridge is only a fallback for a failed factorisation:
             // ridged steps converge linearly along A's weakest directions.
-            let grad = self.x_design.t().dot(&g) - s_total.dot(&beta) * lambda_pen;
+            let grad = xs.t_dot_vec(g.view()) - s_total.dot(&beta) * lambda_pen;
             let chol_trial = match a.cholesky(ndarray_linalg::UPLO::Lower) {
                 Ok(c) => c,
                 Err(_) => cholesky_with_safety_ridge(a.clone(), "ELF")?,
@@ -348,7 +349,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         // Final quantities. ELF identity-link: μ = η; the fitted "deviance"
         // is the ELF sum (gives a sensible score-formula input even though
         // there's no Gaussian-style RSS here).
-        let eta: Array1<f64> = self.x_design.dot(&beta);
+        let eta: Array1<f64> = xs.dot_vec(beta.view());
         let mu = eta.clone();
         let mut working_weights = Array1::<f64>::zeros(n);
         let mut working_response = Array1::<f64>::zeros(n);
@@ -374,7 +375,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
 
         // A at the converged β, unridged as in mgcv: it is the surface the
         // score's log|A| and the covariance read. The ridge is only a fallback.
-        let mut a_final = self.x_design.split().xtwx(working_weights.view());
+        let mut a_final = xs.xtwx(working_weights.view());
         add_penalty(&mut a_final, &s_total, lambda_pen);
         let a_factor = match S::factorize(a_final.clone()) {
             Ok(f) => f,

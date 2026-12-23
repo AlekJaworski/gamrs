@@ -13,10 +13,21 @@ is locked. Versions correspond to the published PyPI wheels.
   on 6,000 rows: about 20% fewer for an 11-term fit, 35% fewer for
   one-smooth fits. The cross-products run in cache-sized blocks, and over the
   distinct rows when a covariate repeats its values. On 184 scaled-t fits of
-  real data the gap to mgcv's own fits is the same as 0.25.0's. No other family or method changes.
+  real data the gap to mgcv's own fits is the same as 0.25.0's. `bam` fits do not change.
+
+- **Quantile fits are faster.** Each inner fit starts from the last one, as in
+  mgcv, and repeated covariate values are grouped. CPU cycles on 5,000 rows:
+  25% fewer for a one-smooth `fast_oos` fit, 40% fewer for a one-smooth
+  qgam-calibrated fit with k = 30, 50-75% fewer with four smooths. Rust:
+  `ArmijoElfInner` has a new field, `last_beta`.
 
 ### Fixed
 
+- **Quantile fits with an extreme covariate value could be badly wrong.** Where
+  one row alone informs a coefficient, the inner solve could stop far from the
+  minimum and report convergence. Of 180 fits of real data against qgam 2.0.0,
+  4 were off by more than twice the response's sd somewhere; now the largest
+  gap is 0.4% of it.
 - **`reml_value_` of prior-weighted scaled-t fits under `REML`.** It was off
   by `(Σw − n)·log sd(y)`. The fits were right.
 

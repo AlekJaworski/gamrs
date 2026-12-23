@@ -200,7 +200,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
     // Fitted in mgcv's total penalty space, as `gam.fit4` fits.
     let (t, s_list) = penalty_space(prep.x_design.ncols(), &prep.s_list, &prep.rank_s_list)?;
     let inner = ArmijoElfInner::<S> {
-        x_design: DesignMatrix::new(prep.x_design.dot(&t)),
+        x_design: DesignMatrix::new(prep.x_design.dot(&t)).with_fast_products(),
         y: y.to_owned(),
         prior_weights: prior_weights.map(|w| w.to_owned()),
         s_list: s_list.clone(),
