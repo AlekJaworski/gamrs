@@ -444,7 +444,8 @@ impl PenaltyBasis {
     /// `TVT'`: the covariance of `Tβ̃` from that of `β̃`.
     pub fn leave_cov(&self, v: &Array2<f64>) -> Array2<f64> {
         let vt = self.rotate_columns(v, true);
-        self.rotate_columns(&vt.reversed_axes(), true)
+        // Row-major, as a loaded model's is: `predict_ci` sums in memory order.
+        self.rotate_columns(&vt.t().as_standard_layout().into_owned(), true)
     }
 
     fn rotate(&self, beta: &Array1<f64>, inverse: bool) -> Array1<f64> {

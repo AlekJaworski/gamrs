@@ -124,7 +124,7 @@ mod tests {
         check_response(3, y.view(), Some(w.view())).unwrap();
         let huge = Array1::from_elem(3, f64::MAX);
         check_response(3, huge.view(), Some(huge.view())).unwrap();
-        check_size(3, 3).unwrap();
+        check_size(3, 3, 3).unwrap();
     }
 
     #[test]
