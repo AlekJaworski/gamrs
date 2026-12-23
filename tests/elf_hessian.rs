@@ -47,6 +47,7 @@ fn check_hessian(prior_weights: Option<Array1<f64>>) {
         family: elf_identity(tau, sigma, lambda),
         opts: ArmijoElfOpts::default(),
         beta_init: None,
+        last_beta: Default::default(),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, _, _, CholeskySolver>::with_inner(

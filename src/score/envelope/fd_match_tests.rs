@@ -355,6 +355,7 @@ fn fd_match_elf_pirls_1d() {
         family: elf_identity(tau, 1.0, 0.01),
         opts: ArmijoElfOpts::default(),
         beta_init: None,
+        last_beta: Default::default(),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, _, _, CholeskySolver>::with_inner(

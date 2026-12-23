@@ -220,7 +220,10 @@ fn check_equivariance(name: &str) {
                     cb.log_sigma,
                     ca.log_sigma
                 );
-                assert!(off < 1e-9, "{case}: curve off by {off:.2e} of max|curve|");
+                // Looser than the two above: with the REML pilot the search can stop
+                // a rounding step apart. Over 250 values of c the curve moves by up
+                // to 1.9e-9, and which c do so depends on the CPU's BLAS kernel.
+                assert!(off < 1e-8, "{case}: curve off by {off:.2e} of max|curve|");
             }
         }
     }

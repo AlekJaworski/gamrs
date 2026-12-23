@@ -62,3 +62,17 @@ def test_qgam_rejects_unknown_units():
     x = np.linspace(0, 1, 100)
     with pytest.raises(ValueError, match="standardized"):
         gamrs.fit_quantile(x, np.sin(6 * x), 0.5, sigma="qgam", qgam_units="natural")
+
+
+def test_qgam_with_one_extreme_covariate_value():
+    """From ``scripts/r/gen_qgam_extreme_covariate_fixture.R``: the inner solve
+    used to stop far from the minimum and report convergence."""
+    fx = load_fixture("qgam_extreme_covariate")
+    x = np.column_stack([fx["x1"], fx["x2"]]).astype(float)
+    y = np.asarray(fx["y"], dtype=float)
+    terms = [gamrs.CrTerm(i, k=fx["k"]) for i in range(2)]
+    for case in fx["cases"]:
+        g = gamrs.fit_quantile(x, y, case["tau"], terms=terms, sigma="qgam", qgam_units="raw")
+        assert g.qgam_calibration_["log_sigma"] == pytest.approx(case["log_sigma"], abs=1e-4)
+        curve = np.asarray(g.predict(x)).ravel()
+        np.testing.assert_allclose(curve, case["fitted"], atol=1e-4 * y.std())

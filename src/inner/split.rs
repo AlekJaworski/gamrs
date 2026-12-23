@@ -7,6 +7,7 @@
 //! Results equal the dense products up to summation order.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
@@ -86,6 +87,118 @@ impl ColumnSplit {
     }
 }
 
+/// The distinct rows of a design matrix that repeats them, as a smooth of one
+/// covariate with few values does. Every product over the rows then takes sums
+/// per distinct row first.
+#[derive(Clone)]
+struct RowGroups {
+    /// The distinct rows, in order of first appearance.
+    x: Array2<f64>,
+    /// The distinct row each row is.
+    of: Vec<u32>,
+}
+
+impl RowGroups {
+    /// `None` unless at least half of the rows are repeats, or if there are too
+    /// few rows to repay looking.
+    fn of(x: ArrayView2<f64>) -> Option<Self> {
+        let (n, p) = x.dim();
+        if p == 0 || !(500..=u32::MAX as usize).contains(&n) {
+            return None;
+        }
+        let x_c = x.as_standard_layout();
+        let mut seen = HashMap::<Vec<u64>, u32>::new();
+        let mut distinct = Vec::new();
+        let mut of = Vec::with_capacity(n);
+        let mut key = Vec::with_capacity(p);
+        for row in x_c.as_slice().expect("standard layout").chunks_exact(p) {
+            key.clear();
+            key.extend(row.iter().map(|v| v.to_bits()));
+            let g = match seen.get(&key) {
+                Some(&g) => g,
+                None => {
+                    let g = seen.len() as u32;
+                    if 2 * (g as usize + 1) > n {
+                        return None;
+                    }
+                    seen.insert(key.clone(), g);
+                    distinct.extend_from_slice(row);
+                    g
+                }
+            };
+            of.push(g);
+        }
+        let x = Array2::from_shape_vec((seen.len(), p), distinct).expect("whole rows");
+        Some(Self { x, of })
+    }
+
+    /// `Σ v` over the rows equal to each distinct one.
+    fn sums(&self, v: ArrayView1<f64>) -> Array1<f64> {
+        let mut out = Array1::<f64>::zeros(self.x.nrows());
+        let o = out.as_slice_mut().expect("standard layout");
+        for (&g, v) in self.of.iter().zip(&v) {
+            o[g as usize] += v;
+        }
+        out
+    }
+
+    /// One value per distinct row, back to every row.
+    fn spread(&self, v: Array1<f64>) -> Array1<f64> {
+        self.of.iter().map(|&g| v[g as usize]).collect()
+    }
+}
+
+/// How a dense design forms its products when not by one BLAS call.
+#[derive(Clone, Copy)]
+enum FastProducts<'a> {
+    /// Row blocks, [`weighted_gram`].
+    Blocked,
+    Grouped(&'a RowGroups),
+}
+
+impl FastProducts<'_> {
+    #[cold]
+    #[inline(never)]
+    fn xtwx(self, x: ArrayView2<f64>, w: ArrayView1<f64>) -> Array2<f64> {
+        match self {
+            Self::Blocked => weighted_gram(x, w),
+            Self::Grouped(g) => weighted_gram(g.x.view(), g.sums(w).view()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn dot_vec(self, x: ArrayView2<f64>, v: ArrayView1<f64>) -> Array1<f64> {
+        match self {
+            Self::Blocked => x.dot(&v),
+            Self::Grouped(g) => g.spread(g.x.dot(&v)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn t_dot_vec(self, x: ArrayView2<f64>, v: ArrayView1<f64>) -> Array1<f64> {
+        match self {
+            Self::Blocked => x.t().dot(&v),
+            Self::Grouped(g) => g.x.t().dot(&g.sums(v)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn leverage(self, x: ArrayView2<f64>, m: ArrayView2<f64>) -> Array1<f64> {
+        match self {
+            Self::Blocked => dense_leverage(x, m),
+            Self::Grouped(g) => g.spread(dense_leverage(g.x.view(), m)),
+        }
+    }
+}
+
+fn dense_leverage(x: ArrayView2<f64>, m: ArrayView2<f64>) -> Array1<f64> {
+    let xm = x.dot(&m);
+    Array1::from_shape_fn(x.nrows(), |r| xm.row(r).dot(&x.row(r)))
+}
+
 /// A design matrix shared by reference count, with its column split built
 /// on first use: cloning it, and every [`DesignMatrix::split`], is free.
 #[derive(Clone)]
@@ -94,22 +207,46 @@ pub struct DesignMatrix(Arc<DesignData>);
 struct DesignData {
     x: Array2<f64>,
     split: OnceLock<Option<ColumnSplit>>,
+    /// `X'WX` by [`weighted_gram`] and repeated rows grouped, see
+    /// [`DesignMatrix::with_fast_products`].
+    fast: bool,
+    groups: OnceLock<Option<RowGroups>>,
 }
 
 impl DesignMatrix {
     pub fn new(x: Array2<f64>) -> Self {
+        Self::build(x, false)
+    }
+
+    fn build(x: Array2<f64>, fast: bool) -> Self {
         Self(Arc::new(DesignData {
             x,
             split: OnceLock::new(),
+            fast,
+            groups: OnceLock::new(),
         }))
+    }
+
+    /// The same matrix with faster dense products that round differently.
+    /// For a family whose search has been checked against mgcv with them: the
+    /// last digits of `X'WX` can decide where a search stops.
+    pub(crate) fn with_fast_products(&self) -> Self {
+        Self::build(self.0.x.clone(), true)
     }
 
     pub(crate) fn split(&self) -> SplitDesign<'_> {
         let x = self.0.x.view();
         let split = self.0.split.get_or_init(|| ColumnSplit::of(x));
+        let fast = (self.0.fast && split.is_none()).then(|| {
+            match self.0.groups.get_or_init(|| RowGroups::of(x)) {
+                Some(g) => FastProducts::Grouped(g),
+                None => FastProducts::Blocked,
+            }
+        });
         SplitDesign {
             x,
             split: split.as_ref().map(Cow::Borrowed),
+            fast,
         }
     }
 }
@@ -185,6 +322,8 @@ fn weighted_gram(x: ArrayView2<f64>, w: ArrayView1<f64>) -> Array2<f64> {
 pub(crate) struct SplitDesign<'a> {
     x: ArrayView2<'a, f64>,
     split: Option<Cow<'a, ColumnSplit>>,
+    /// Only ever set without a `split`.
+    fast: Option<FastProducts<'a>>,
 }
 
 impl<'a> SplitDesign<'a> {
@@ -193,6 +332,7 @@ impl<'a> SplitDesign<'a> {
         Self {
             x,
             split: ColumnSplit::of(x).map(Cow::Owned),
+            fast: None,
         }
     }
 
@@ -210,7 +350,7 @@ impl<'a> SplitDesign<'a> {
         w: ArrayView1<f64>,
         z: ArrayView1<f64>,
     ) -> (Array2<f64>, Array1<f64>) {
-        if self.split.is_none() {
+        if self.split.is_none() && self.fast.is_none() {
             let xtw = super::weighted_xt_view(self.x, w);
             return (xtw.dot(&self.x), xtw.dot(&z));
         }
@@ -220,6 +360,9 @@ impl<'a> SplitDesign<'a> {
     /// `X' diag(w) X`.
     pub(crate) fn xtwx(&self, w: ArrayView1<f64>) -> Array2<f64> {
         let Some(s) = &self.split else {
+            if let Some(fast) = self.fast {
+                return fast.xtwx(self.x, w);
+            }
             return super::weighted_xt_view(self.x, w).dot(&self.x);
         };
         let p = self.x.ncols();
@@ -264,7 +407,7 @@ impl<'a> SplitDesign<'a> {
     /// For the outer Hessian, which steers the search; the fit and the score
     /// keep `xtwx`, whose last digits can decide where a search stops.
     pub(crate) fn xtwx_blocked(&self, w: ArrayView1<f64>) -> Array2<f64> {
-        if self.split.is_some() {
+        if self.split.is_some() || self.fast.is_some() {
             return self.xtwx(w);
         }
         weighted_gram(self.x, w)
@@ -272,6 +415,9 @@ impl<'a> SplitDesign<'a> {
 
     /// `X · v`.
     pub(crate) fn dot_vec(&self, v: ArrayView1<f64>) -> Array1<f64> {
+        if let Some(fast) = self.fast {
+            return fast.dot_vec(self.x, v);
+        }
         let Some(s) = &self.split else {
             return self.x.dot(&v);
         };
@@ -286,6 +432,9 @@ impl<'a> SplitDesign<'a> {
 
     /// `X' · v`.
     pub(crate) fn t_dot_vec(&self, v: ArrayView1<f64>) -> Array1<f64> {
+        if let Some(fast) = self.fast {
+            return fast.t_dot_vec(self.x, v);
+        }
         let Some(s) = &self.split else {
             return self.x.t().dot(&v);
         };
@@ -336,9 +485,11 @@ impl<'a> SplitDesign<'a> {
 
     /// Leverages `diag(X · M · X')` for a `(p, p)` matrix `M`.
     pub(crate) fn leverage(&self, m: ArrayView2<f64>) -> Array1<f64> {
+        if let Some(fast) = self.fast {
+            return fast.leverage(self.x, m);
+        }
         let Some(s) = &self.split else {
-            let xm = self.x.dot(&m);
-            return Array1::from_shape_fn(self.x.nrows(), |r| xm.row(r).dot(&self.x.row(r)));
+            return dense_leverage(self.x, m);
         };
         let m_d = m.select(Axis(0), &s.dense);
         let m_cd = m
@@ -490,6 +641,7 @@ mod tests {
         let dense = SplitDesign {
             x: x.view(),
             split: None,
+            fast: None,
         };
         for (lev_s, lev_d) in xs
             .penalty_leverages(a_sym.view(), &s_list, &blocks)
@@ -502,5 +654,38 @@ mod tests {
         }
         let g = xs.xtwx(w.view());
         assert!(max_abs(&dot_sparse_cols(m.view(), g.view()), &m.dot(&g)) < 1e-11);
+    }
+
+    #[test]
+    fn grouped_products_match_dense() {
+        let (n, p, levels) = (500, 6, 9);
+        let x = Array2::from_shape_fn((n, p), |(r, c)| {
+            (((r * 7) % levels + 1) as f64).powi(c as i32 - 2)
+        });
+        let w = Array1::from_shape_fn(n, |r| ((r * 31 % 17) as f64 - 3.0) / 10.0);
+        let b = Array1::from_shape_fn(p, |c| c as f64 - 2.5);
+        let m = Array2::from_shape_fn((p, p), |(a, b)| 1.0 / (1 + a + b) as f64);
+        let design = DesignMatrix::new(x.clone()).with_fast_products();
+        let xs = design.split();
+        assert!(matches!(xs.fast, Some(FastProducts::Grouped(g)) if g.x.nrows() == levels));
+        let close = |a: &Array1<f64>, b: &Array1<f64>| {
+            let scale = b.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            assert!((a - b).iter().all(|d| d.abs() <= 1e-13 * scale));
+        };
+        let gram = x.t().dot(&(&x * &w.view().insert_axis(Axis(1))));
+        close(
+            &xs.xtwx(w.view()).flatten().to_owned(),
+            &gram.flatten().to_owned(),
+        );
+        close(&xs.dot_vec(b.view()), &x.dot(&b));
+        close(&xs.t_dot_vec(w.view()), &x.t().dot(&w));
+        close(
+            &xs.leverage(m.view()),
+            &x.dot(&m).dot(&x.t()).diag().to_owned(),
+        );
+
+        let distinct = Array2::from_shape_fn((n, p), |(r, c)| (r + c) as f64);
+        let design = DesignMatrix::new(distinct).with_fast_products();
+        assert!(matches!(design.split().fast, Some(FastProducts::Blocked)));
     }
 }

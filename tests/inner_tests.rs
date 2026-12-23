@@ -120,6 +120,7 @@ fn elf_inner_reaches_penalised_optimum_at_large_lambda() {
             ..ArmijoElfOpts::default()
         },
         beta_init: None,
+        last_beta: Default::default(),
         _solver: PhantomData,
     };
     for rho in [4.0, 12.0] {

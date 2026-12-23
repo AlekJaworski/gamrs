@@ -305,10 +305,10 @@ pub(crate) fn scat_response_scale(y: ArrayView1<f64>) -> f64 {
 /// Undo scat's internal standardization on a fit of `ỹ = y/s`. With the
 /// identity link `μ = Xβ`, `β, μ ∝ s` and `Var(β̂), σ² ∝ s²`, and the penalty
 /// `λ·β'Sβ` is unchanged only if `λ ∝ 1/s²`, so `λ` comes back on mgcv's `sp`
-/// scale. The REML score shifts by `(n − Mp)·ln s`: the log-likelihood by
-/// `−n·ln s`, `log|X'WX + λS|` by `−2p·ln s` and `log|λS|₊` by `−2·rank·ln s`.
+/// scale. The REML score shifts by `(Σw − Mp)·ln s`: the log-likelihood by
+/// `−Σw·ln s` (`Σw = n` unweighted), `log|X'WX + λS|` by `−2p·ln s` and `log|λS|₊` by `−2·rank·ln s`.
 /// No-op when `s == 1.0`.
-fn rescale_scat_fit(mut fit: FittedGam, s: f64, mp: usize) -> FittedGam {
+fn rescale_scat_fit(mut fit: FittedGam, s: f64, mp: usize, sum_w: f64) -> FittedGam {
     if s == 1.0 {
         return fit;
     }
@@ -322,7 +322,7 @@ fn rescale_scat_fit(mut fit: FittedGam, s: f64, mp: usize) -> FittedGam {
     }
     fit.rho.mapv_inplace(|r| r - 2.0 * s.ln());
     fit.lambda.mapv_inplace(|l| l / s2);
-    fit.reml_value += (fit.n as f64 - mp as f64) * s.ln();
+    fit.reml_value += (sum_w - mp as f64) * s.ln();
     fit
 }
 
@@ -348,7 +348,7 @@ fn scat_initial_weights(y: ArrayView1<f64>, nu: f64, sigma2: f64) -> Array1<f64>
 impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, TVariance, S> for TDist {
     fn fit_from_prep_canonical(
         family: Family<Self, IdentityLink, TVariance>,
-        prep: PreparedDesign,
+        mut prep: PreparedDesign,
         x: ArrayView2<f64>,
         y: ArrayView1<f64>,
         prior_weights: Option<ArrayView1<f64>>,
@@ -382,8 +382,10 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, TVariance, S> for TDist 
         };
         let init_sigma2_std = init_sigma2 / (s * s);
 
+        prep.x_design = prep.x_design.with_fast_products();
         let n_terms = prep.s_list.len();
         let mp = prep.mp;
+        let sum_w = prior_weights.map_or(y.len() as f64, |w| w.sum());
         let rho_init = MgcvInit {
             weights: Some(scat_initial_weights(ys.view(), init_nu, init_sigma2_std)),
         }
@@ -410,7 +412,7 @@ impl<S: LinearSolver> FamilyFitWithSolver<IdentityLink, TVariance, S> for TDist 
             move |_family, _fit, theta| theta[n_terms].exp(),
             LinkKind::Identity,
         )?;
-        Ok(rescale_scat_fit(fit, s, mp))
+        Ok(rescale_scat_fit(fit, s, mp, sum_w))
     }
 }
 
