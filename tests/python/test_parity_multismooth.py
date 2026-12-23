@@ -281,3 +281,16 @@ def test_gaussian_flat_smooths_with_extreme_covariate_values():
         _, low, high = g.predict_ci(x)
         se = (high - low) / 2 / 1.959964
         np.testing.assert_allclose(se, case["se"], rtol=1e-2)
+
+
+def test_more_coefficients_than_rows():
+    """From ``scripts/r/gen_more_coefficients_than_rows_fixture.R``: mgcv fits
+    these, the penalties making up for the missing rows."""
+    for case in load_fixture("more_coefficients_than_rows")["cases"]:
+        x = np.asarray(case["x"], dtype=float)
+        y = np.asarray(case["y"], dtype=float)
+        terms = [gamrs.CrTerm(i, k=case["k"]) for i in range(x.shape[1])]
+        assert 1 + x.shape[1] * (case["k"] - 1) > len(y)
+        g = gamrs.Gam(family=case["family"], terms=terms, method=case["method"]).fit(x, y)
+        assert g.edf_total_ == pytest.approx(case["edf"], abs=1e-2)
+        np.testing.assert_allclose(g.predict(x), case["fitted"], atol=1e-3 * y.std())

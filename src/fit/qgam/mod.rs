@@ -193,7 +193,7 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
     check_tau(tau)?;
     check_response(x.nrows(), y, prior_weights)?;
     let prep = design.prepare(x)?;
-    check_size(x.nrows(), prep.x_design.ncols())?;
+    check_size(x.nrows(), prep.x_design.ncols(), prep.mp)?;
     // The ELF fits below do not impose shape constraints.
     if prep.constraints.is_some() {
         return Err(crate::fit::canonical::shape_constraints_unsupported(

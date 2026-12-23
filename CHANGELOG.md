@@ -9,6 +9,10 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ### Fixed
 
+- **Models with more coefficients than rows fit again.** 0.25.0 refused them,
+  wrongly citing mgcv: mgcv fits them, and so did gamrs up to 0.24.1. A
+  model is now refused only where its unpenalised coefficients alone use up the
+  rows.
 - **Gaussian `REML` fits with a few extreme covariate values could be badly
   wrong.** Where a smooth is flat its λ heads to infinity, and rounding in the
   penalty's null space then outweighed the data: the search ended on

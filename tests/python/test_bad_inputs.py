@@ -130,10 +130,11 @@ def test_columns_are_named_and_unread_ones_ignored(data):
         Gam().fit(frame.drop(columns="note"), y)
 
 
-def test_more_coefficients_than_rows(data):
-    x, y = data
-    with pytest.raises(ValueError, match="19 coefficients but x has only 15 rows"):
-        gamrs.fit_additive("gaussian", x[:15], y[:15], [CrTerm(0, k=10), CrTerm(1, k=10)])
+def test_no_rows_left_after_the_unpenalised_coefficients():
+    r = np.random.default_rng(1)
+    x, y = r.normal(size=(6, 5)), r.normal(size=6)
+    with pytest.raises(ValueError, match="6 of them unpenalised, but x has only 6 rows"):
+        gamrs.fit_additive("gaussian", x, y, [CrTerm(i, k=4) for i in range(5)])
 
 
 def test_a_constant_column(data):
