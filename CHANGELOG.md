@@ -7,6 +7,18 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gaussian `REML` fits with a few extreme covariate values could be badly
+  wrong.** Where a smooth is flat its λ heads to infinity, and rounding in the
+  penalty's null space then outweighed the data: the search ended on
+  "step failed", up to 17 sd from mgcv's fit. These fits now run in mgcv's total
+  penalty space, as quantile fits already did. On 960 fits of real data against
+  mgcv, 5 were off by more than 0.8 sd somewhere; now none is by more than 0.08,
+  and there gamrs's REML is the lower. Other fits' predictions move by at most 1e-8 of
+  their size. Small Gaussian fits take 10-20% more CPU instructions. Other
+  families are unchanged.
+
 ## [0.25.1] — 2026-12-23
 
 ### Changed

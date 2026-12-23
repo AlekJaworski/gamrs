@@ -8,10 +8,10 @@ use std::marker::PhantomData;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
-use crate::design::{penalised_terms, penalty_space, PreparedDesign};
+use crate::design::{penalised_terms, penalty_space, PenaltyBasis, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::{elf_identity, ElfLoss};
-use crate::inner::{ArmijoElfInner, ArmijoElfOpts, DesignMatrix, GaussianInnerFit, LinearSolver};
+use crate::inner::{ArmijoElfInner, ArmijoElfOpts, GaussianInnerFit, LinearSolver};
 use crate::outer::NewtonWithHalving;
 use crate::score::{EnvelopeScore, FixedAtOneProfile};
 use crate::traits::{InnerSolver, OuterSolver};
@@ -168,18 +168,17 @@ pub(crate) struct ElfReml<S: LinearSolver> {
     /// [`ElfReml::beta`] and [`ElfReml::a_inv`] are in the design's.
     pub fit: GaussianInnerFit<S>,
     pub stats: crate::stats::FitStatsSnapshot,
-    /// `β = tβ̃`, `t` orthogonal.
-    pub t: Array2<f64>,
+    pub basis: PenaltyBasis,
 }
 
 impl<S: LinearSolver> ElfReml<S> {
     pub fn beta(&self) -> Array1<f64> {
-        self.t.dot(&self.fit.beta)
+        self.basis.leave(&self.fit.beta)
     }
 
     /// `A⁻¹`, the posterior covariance of β.
     pub fn a_inv(&self) -> Array2<f64> {
-        self.t.dot(self.fit.a_inv_ref()).dot(&self.t.t())
+        self.basis.leave_cov(self.fit.a_inv_ref())
     }
 }
 
@@ -198,15 +197,15 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
     outer_solver: &O,
 ) -> Result<ElfReml<S>> {
     // Fitted in mgcv's total penalty space, as `gam.fit4` fits.
-    let (t, s_list) = penalty_space(prep.x_design.ncols(), &prep.s_list, &prep.rank_s_list)?;
+    let (basis, s_list) = penalty_space(&prep.s_list, &prep.rank_s_list)?;
     let inner = ArmijoElfInner::<S> {
-        x_design: DesignMatrix::new(prep.x_design.dot(&t)).with_fast_products(),
+        x_design: basis.design(&prep.x_design.with_fast_products()),
         y: y.to_owned(),
         prior_weights: prior_weights.map(|w| w.to_owned()),
         s_list: s_list.clone(),
         family: elf_identity(loss.tau, loss.sigma, loss.lambda),
         opts: ArmijoElfOpts::default(),
-        beta_init: Some(t.t().dot(&start.beta)),
+        beta_init: Some(basis.enter(&start.beta)),
         last_beta: Default::default(),
         _solver: PhantomData,
     };
@@ -235,7 +234,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
         outer,
         fit,
         stats: score.stats.snapshot(),
-        t,
+        basis,
     })
 }
 
@@ -310,12 +309,13 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
         outer,
         fit,
         stats,
-        t,
+        basis,
     } = reml;
     // edf = diag(A⁻¹X'WX) summed (the ELF fit has no separate Fisher pair).
     // The fit's basis rotates each smooth's coefficients among themselves,
     // so each smooth's sum is the same in the design's.
-    let xtwx = DesignMatrix::new(prep.x_design.dot(&t))
+    let xtwx = basis
+        .design(&prep.x_design)
         .split()
         .xtwx(fit.a_weights.view());
     let f_diag = (fit.a_inv_ref() * &xtwx).sum_axis(Axis(1));
@@ -331,7 +331,7 @@ pub(crate) fn elf_fitted_gam<S: LinearSolver>(
     // A = X'WX + λS is the posterior precision and Vp = A⁻¹, as mgcv's.
     // Back to the units of y: β and σ scale by s; the working weights carry
     // 1/s², so the raw-unit λ is λ/s² and A⁻¹ picks up s².
-    let vcov = t.dot(&compute_vcov(&fit, 1.0)).dot(&t.t()) * y_scale.powi(2);
+    let vcov = basis.leave_cov(&compute_vcov(&fit, 1.0)) * y_scale.powi(2);
     let rho_vec: Array1<f64> = outer.theta.mapv(|r| r - 2.0 * y_scale.ln());
     let lambda_vec: Array1<f64> = rho_vec.iter().map(|&r| r.exp()).collect();
     FittedGam {

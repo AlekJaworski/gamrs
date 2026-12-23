@@ -262,3 +262,22 @@ def test_tweedie_p_kwarg_toggles_mode():
     for val in (1.3, 1.5, 1.7):
         fix = gamrs.GAM("tw", k=10).fit(x[:, 0], y, tweedie_p=val)
         assert np.asarray(fix._fitted.shape_params).size == 1, "fixed-p drops the p axis"
+
+
+def test_gaussian_flat_smooths_with_extreme_covariate_values():
+    """From ``scripts/r/gen_gaussian_extreme_covariate_fixture.R``: λ heads to
+    infinity, and rounding in the penalty's null space used to end the search
+    on a fit up to 17 sd from mgcv's."""
+    fx = load_fixture("gaussian_extreme_covariate")
+    terms = [gamrs.CrTerm(i, k=fx["k"]) for i in range(2)]
+    for case in fx["cases"]:
+        x = np.column_stack([case["x1"], case["x2"]]).astype(float)
+        y = np.asarray(case["y"], dtype=float)
+        g = gamrs.Gam(family="gaussian", terms=terms, method="REML").fit(x, y)
+        assert g.stop_reason_ == "full convergence"
+        assert g.reml_value_ == pytest.approx(case["reml"], abs=2e-3)
+        assert g.edf_total_ == pytest.approx(case["edf"], abs=1e-2)
+        np.testing.assert_allclose(g.predict(x), case["fitted"], atol=2e-3 * y.std())
+        _, low, high = g.predict_ci(x)
+        se = (high - low) / 2 / 1.959964
+        np.testing.assert_allclose(se, case["se"], rtol=1e-2)
