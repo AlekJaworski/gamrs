@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.25.1] — 2026-12-23
+
 ### Changed
 
 - **Scaled-t fits under `REML` are faster again.** CPU cycles against 0.25.0
