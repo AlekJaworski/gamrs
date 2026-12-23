@@ -60,6 +60,9 @@ pub struct ArmijoElfInner<S: LinearSolver = CholeskySolver> {
     /// inside `fit`. Used by the `fit_quantile_cr` driver to seed the
     /// τ-shifted Gaussian fit per v0.x's qgam-style warm start.
     pub beta_init: Option<Array1<f64>>,
+    /// Where the last converged fit ended: the next one starts there, as
+    /// mgcv's outer iteration passes `start` on.
+    pub last_beta: std::cell::RefCell<Option<Array1<f64>>>,
     pub _solver: PhantomData<S>,
 }
 
@@ -75,7 +78,7 @@ pub struct ArmijoElfOpts {
 impl Default for ArmijoElfOpts {
     fn default() -> Self {
         Self {
-            max_iters: 50,
+            max_iters: 200,
             tol: 1e-7,
             max_halvings: 20,
         }
@@ -228,7 +231,10 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         // β init: warm-start if provided, else zero. The fit_quantile_cr
         // driver always supplies a Gaussian-warm-start β; this branch
         // is only for direct trait-stack callers (smoke tests).
-        let mut beta: Array1<f64> = self.beta_init.clone().unwrap_or_else(|| Array1::zeros(p));
+        let last = self.last_beta.borrow().clone();
+        let mut beta = last
+            .or_else(|| self.beta_init.clone())
+            .unwrap_or_else(|| Array1::zeros(p));
 
         // Penalised ELF deviance — the Armijo objective.
         let elf_pen_deviance = |b: &Array1<f64>| -> f64 {
@@ -333,6 +339,10 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
                 converged = true;
                 break;
             }
+        }
+
+        if converged {
+            self.last_beta.replace(Some(beta.clone()));
         }
 
         // Final quantities. ELF identity-link: μ = η; the fitted "deviance"

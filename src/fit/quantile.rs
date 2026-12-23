@@ -207,6 +207,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
         family: elf_identity(loss.tau, loss.sigma, loss.lambda),
         opts: ArmijoElfOpts::default(),
         beta_init: Some(t.t().dot(&start.beta)),
+        last_beta: Default::default(),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, ArmijoElfInner<S>, FixedAtOneProfile, S>::with_inner(
