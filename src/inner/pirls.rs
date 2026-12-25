@@ -387,14 +387,16 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         } else {
             for i in 0..n {
                 let mu_i = mu[i];
+                if !use_newton {
+                    let (w, _) = self.fisher_weight(mu_i);
+                    working_weights[i] = prior_w[i] * w;
+                    working_response[i] =
+                        eta[i] + (self.y[i] - mu_i) * self.family.link.d_link_dmu(mu_i);
+                    continue;
+                }
                 let var_i = self.family.variance.variance(mu_i).max(1e-300);
                 let g_prime_mu = self.family.link.d_link_dmu(mu_i);
                 let wf = 1.0 / (var_i * g_prime_mu * g_prime_mu);
-                if !use_newton {
-                    working_weights[i] = prior_w[i] * wf;
-                    working_response[i] = eta[i] + (self.y[i] - mu_i) * g_prime_mu;
-                    continue;
-                }
                 let v_prime = self.family.variance.d_variance(mu_i);
                 let v1n = v_prime / var_i;
                 let g_double_prime = self.family.link.d2_link_dmu(mu_i);
@@ -410,6 +412,16 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                 }
             }
         }
+    }
+
+    /// The Fisher weight `W = 1/(V·g'²)` of one row and `dW/dη`.
+    fn fisher_weight(&self, mu: f64) -> (f64, f64) {
+        let v1 = self.family.variance.d_variance(mu);
+        let v = self.family.variance.variance(mu).max(1e-300);
+        let g1 = self.family.link.d_link_dmu(mu);
+        let g2 = self.family.link.d2_link_dmu(mu);
+        let w = 1.0 / (v * g1 * g1);
+        (w, w * (-v1 / v - 2.0 * g2 / g1) / g1)
     }
 
     /// Rebuild A at the current β and factor it — initial β=0
@@ -525,41 +537,10 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         }
     }
 
-    /// Per-obs `∂W/∂η` for the analytic outer-Newton Hessian's W-chain
-    /// term. **Always the Fisher W derivative** — `W_F(μ) = prior_w /
-    /// (V(μ)·g'(μ)²)` — even when `use_newton_irls = true`. The
-    /// analytic Hessian consumer is `EnvelopeScore` which is only
-    /// wired for canonical-link families (Bernoulli, Poisson, Gamma+inv,
-    /// Gaussian — all Fisher == Newton) and for InverseGaussian + log
-    /// (Newton-IRLS, but the test floor stays below the Newton vs
-    /// Fisher H gap so the simpler Fisher derivative is correct
-    /// enough). The shape-aware path (NegBin, scat, Tweedie) does not
-    /// read `dw_deta`. Keeping the FD on the Fisher form makes the
-    /// `VarianceFn::d_variance` default-zero impls work for canonical
-    /// families without subtle mis-scaling.
-    ///
-    /// We differentiate THAT function — not a hand-expanded `V'/V +
-    /// 2g''/g'` form — by a tight central difference in μ, then chain
-    /// through `dμ/dη = 1/g'(μ)`. The FD here only calls `variance` /
-    /// `d_link_dmu`, both always correct.
+    /// Per-obs `∂W/∂η` of the Fisher weight, for the W-chain term of
+    /// `EnvelopeScore`'s Hessian. The shape-aware scores do not read it.
     fn dw_deta(&self, mu: &Array1<f64>, prior_w: &Array1<f64>) -> Array1<f64> {
-        let n = mu.len();
-        let mut dw_deta = Array1::<f64>::zeros(n);
-        let w_of_mu = |m: f64, pw: f64| -> f64 {
-            let v = self.family.variance.variance(m).max(1e-300);
-            let gp = self.family.link.d_link_dmu(m);
-            pw / (v * gp * gp)
-        };
-        for i in 0..n {
-            let mu_i = mu[i];
-            let pw = prior_w[i];
-            let g_prime = self.family.link.d_link_dmu(mu_i);
-            // Scale the μ-step to the magnitude of μ for conditioning.
-            let hmu = 1e-6 * mu_i.abs().max(1e-3);
-            let dw_dmu = (w_of_mu(mu_i + hmu, pw) - w_of_mu(mu_i - hmu, pw)) / (2.0 * hmu);
-            dw_deta[i] = dw_dmu / g_prime; // dμ/dη = 1/g'(μ)
-        }
-        dw_deta
+        Array1::from_shape_fn(mu.len(), |i| prior_w[i] * self.fisher_weight(mu[i]).1)
     }
 
     fn compute_deviance(&self, mu: &Array1<f64>, prior_w: &Array1<f64>) -> f64 {
@@ -607,21 +588,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
             .prior_weights
             .clone()
             .unwrap_or_else(|| Array1::ones(n));
-        let mut dw_deta = Array1::<f64>::zeros(n);
-        let mut w_obs = Array1::<f64>::zeros(n);
-        for i in 0..n {
-            let mu = fit.mu[i];
-            let v = self.family.variance.variance(mu).max(1e-300);
-            let g1 = self.family.link.d_link_dmu(mu);
-            if g1.abs() < 1e-300 {
-                continue;
-            }
-            let v1n = self.family.variance.d_variance(mu) / v;
-            let g2n = self.family.link.d2_link_dmu(mu) / g1;
-            let wf = prior[i] / (v * g1 * g1);
-            dw_deta[i] = wf * (-v1n - 2.0 * g2n) / g1;
-            w_obs[i] = wf * (1.0 + (self.y[i] - mu) * (v1n + g2n));
-        }
+        let dw_deta = self.dw_deta(&fit.mu, &prior);
         let xs = self.x_design.split();
         let a_inv = fit.a_inv_ref();
         // `-λ_k·S_k·β`, nonzero only on S_k's block.
@@ -631,8 +598,8 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                     .mapv(|v| -rho[k].exp() * v)
             })
             .collect();
-        // A canonical link makes α ≡ 1, so `w_obs` is the working weight the
-        // fit's own A was built from, and its inverse is already formed.
+        // A canonical link makes α ≡ 1, so the observed weight is the working weight
+        // the fit's own A was built from, and its inverse is already formed.
         // Otherwise A_obs is a matrix of its own, and only LU solves it when
         // negative α make it indefinite.
         let db: Vec<Array1<f64>> =
@@ -644,6 +611,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                     })
                     .collect()
             } else {
+                let w_obs = newton_score_weights(&self.family, &self.y, &fit.mu, &prior);
                 let mut a_obs = xs.xtwx(w_obs.view());
                 crate::design::add_penalties(&mut a_obs, &self.s_list, s_blocks, rho);
                 match a_obs.factorizec(UPLO::Lower) {

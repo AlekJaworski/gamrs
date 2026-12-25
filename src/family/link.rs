@@ -17,6 +17,10 @@ pub struct LogitLink;
 #[derive(Clone)]
 pub struct InverseLink;
 
+/// Guards on a probability, just outside the range `LogitLink::inverse_link` returns.
+pub(super) const MU_MIN: f64 = f64::EPSILON / 2.0;
+pub(super) const MU_MAX: f64 = 1.0 - MU_MIN;
+
 impl Link for IdentityLink {
     fn link(&self, mu: f64) -> f64 {
         mu
@@ -50,12 +54,13 @@ impl Link for LogLink {
         let eps = 1e-300;
         mu.max(eps).ln()
     }
+    /// Held at machine epsilon, as R's `make.link("log")` does.
     fn inverse_link(&self, eta: f64) -> f64 {
-        eta.exp()
+        eta.exp().max(f64::EPSILON)
     }
     fn d_inverse_link(&self, eta: f64) -> f64 {
         // dμ/dη = exp(η) = μ
-        eta.exp()
+        self.inverse_link(eta)
     }
     fn d_link_dmu(&self, mu: f64) -> f64 {
         // dη/dμ = 1/μ
@@ -91,18 +96,21 @@ impl Link for LogLink {
 impl Link for LogitLink {
     fn link(&self, mu: f64) -> f64 {
         // logit(μ) = log(μ / (1 - μ)). Clamp at the endpoints.
-        let eps = 1e-15;
-        let mu = mu.clamp(eps, 1.0 - eps);
+        let mu = mu.clamp(MU_MIN, MU_MAX);
         (mu / (1.0 - mu)).ln()
     }
+    /// R's `logit_linkinv`, which holds `exp(η)` at ε or 1/ε beyond |η| = 30. `V(μ)`
+    /// and `g'(μ)` then see the same μ: with one held and not the other, the weight
+    /// `1/(V·g'²)` of a row fitted at η → −∞ grew where it should vanish.
     fn inverse_link(&self, eta: f64) -> f64 {
-        // μ = 1/(1+exp(-η)). Numerically stable for large |η|.
-        if eta >= 0.0 {
-            1.0 / (1.0 + (-eta).exp())
+        let e = if eta < -30.0 {
+            f64::EPSILON
+        } else if eta > 30.0 {
+            f64::EPSILON.recip()
         } else {
-            let e = eta.exp();
-            e / (1.0 + e)
-        }
+            eta.exp()
+        };
+        e / (1.0 + e)
     }
     fn d_inverse_link(&self, eta: f64) -> f64 {
         // dμ/dη = μ(1-μ).
@@ -111,23 +119,21 @@ impl Link for LogitLink {
     }
     fn d_link_dmu(&self, mu: f64) -> f64 {
         // dη/dμ = 1 / (μ(1-μ)).
-        let eps = 1e-15;
-        let mu = mu.clamp(eps, 1.0 - eps);
+        let mu = mu.clamp(MU_MIN, MU_MAX);
         1.0 / (mu * (1.0 - mu))
     }
     fn d2_link_dmu(&self, mu: f64) -> f64 {
         // d²η/dμ² = (2μ - 1) / (μ(1-μ))²
-        let eps = 1e-15;
-        let m = mu.clamp(eps, 1.0 - eps);
+        let m = mu.clamp(MU_MIN, MU_MAX);
         let denom = m * (1.0 - m);
         (2.0 * m - 1.0) / (denom * denom)
     }
     fn d3_link_dmu(&self, mu: f64) -> f64 {
-        let m = mu.clamp(1e-15, 1.0 - 1e-15);
+        let m = mu.clamp(MU_MIN, MU_MAX);
         2.0 / m.powi(3) + 2.0 / (1.0 - m).powi(3)
     }
     fn d4_link_dmu(&self, mu: f64) -> f64 {
-        let m = mu.clamp(1e-15, 1.0 - 1e-15);
+        let m = mu.clamp(MU_MIN, MU_MAX);
         -6.0 / m.powi(4) + 6.0 / (1.0 - m).powi(4)
     }
     fn is_canonical(&self) -> bool {

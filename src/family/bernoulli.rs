@@ -2,7 +2,7 @@
 
 use crate::traits::{Loss, VarianceFn};
 
-use super::link::LogitLink;
+use super::link::{LogitLink, MU_MAX, MU_MIN};
 use super::Family;
 
 /// Bernoulli (binary 0/1) likelihood. For binary count data with prior
@@ -39,10 +39,8 @@ impl Loss for Bernoulli {
     /// `D_i = 2[y log(y/μ) + (1-y) log((1-y)/(1-μ))]` with the 0·log(0) = 0
     /// convention. mgcv's `binomial()$dev.resids`.
     fn deviance_per_obs(&self, y: f64, mu: f64) -> f64 {
-        // Clamp μ to (ε, 1-ε) to avoid log(0) / divide-by-zero at the
-        // PIRLS extremes. ε is mgcv's `binomial()$validmu` threshold.
-        let eps = 1e-15;
-        let mu = mu.clamp(eps, 1.0 - eps);
+        // Off 0 and 1, where the logs diverge.
+        let mu = mu.clamp(MU_MIN, MU_MAX);
         let term_y = if y > 0.0 { y * (y / mu).ln() } else { 0.0 };
         let term_1my = if y < 1.0 {
             (1.0 - y) * ((1.0 - y) / (1.0 - mu)).ln()
@@ -89,8 +87,7 @@ impl Loss for Bernoulli {
 
     /// `∂D/∂μ = -2(y - μ) / (μ(1-μ))`. Derived from the Bernoulli deviance.
     fn d_loss_dmu(&self, y: f64, mu: f64) -> f64 {
-        let eps = 1e-15;
-        let mu = mu.clamp(eps, 1.0 - eps);
+        let mu = mu.clamp(MU_MIN, MU_MAX);
         -2.0 * (y - mu) / (mu * (1.0 - mu))
     }
 
@@ -98,8 +95,7 @@ impl Loss for Bernoulli {
     /// curvature paths; for canonical-link IRLS we only need the Fisher
     /// information `E[∂²D/∂μ²] = 2 / (μ(1-μ))` instead.
     fn d2_loss_dmu(&self, y: f64, mu: f64) -> f64 {
-        let eps = 1e-15;
-        let mu = mu.clamp(eps, 1.0 - eps);
+        let mu = mu.clamp(MU_MIN, MU_MAX);
         let v = mu * (1.0 - mu);
         2.0 * (v + (y - mu) * (1.0 - 2.0 * mu)) / (v * v)
     }
