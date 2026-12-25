@@ -16,30 +16,6 @@ use super::super::penalty_det::PenaltyLogDet;
 use super::super::profile::{FixedAtOneProfile, OwnedByLossProfile, Profile};
 use super::builder::{PirlsInnerBuilder, ShapeInnerBuilder};
 
-/// Cached state from the last accepted full eval (`value_grad_hess` or
-/// `compute_value_grad_hess_rho_only_with_fit`). Feeds the NoRefresh IFT
-/// line-search shortcut: at trial ρ, the score propagates
-/// `β_trial = β + Σ_k b1[:,k]·Δρ_k` and runs ONE working-pair IRLS step
-/// to get (w, z, X'WX) without converging PIRLS.
-///
-/// Port of mgcv_rust's `warm_state` RefCell at
-/// `gam_optimized.rs:1408-1414` (β + b1 + λ tuple).
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct AcceptedState {
-    /// Converged β at the last accepted point.
-    pub beta: Array1<f64>,
-    /// First-order IFT derivative `b1[:, k] = ∂β/∂ρ_k = -λ_k · A⁻¹ · S_k · β`
-    /// at the last accepted point. Shape (p, n_terms).
-    pub b1: Array2<f64>,
-    /// λ vector at the last accepted point. Length n_terms.
-    pub lambda: Vec<f64>,
-    /// Shape parameters at the last accepted point. Length
-    /// `family.n_shape_params()`. NoRefresh only fires when the trial
-    /// shape exactly matches this — IFT b1 doesn't include shape chain.
-    pub shape_params: Vec<f64>,
-}
-
 /// Frozen-β̂ context shared between `eval_grad_with_fit` and
 /// `eval_grad_frozen_beta`. Holds the converged-inner quantities that
 /// stay constant across ±h shape probes.
@@ -106,15 +82,8 @@ where
     pub inner_builder: B,
     pub profile: P,
     pub _solver: PhantomData<S>,
-    /// Last-accepted (β, b1, λ, shape) for the NoRefresh IFT line-search
-    /// shortcut. `RefCell` because `ScoreDerivatives` uses `&self` —
-    /// updates happen inside `value_grad_hess` / `compute_value_grad_hess_*`
-    /// at converged β̂, line-search probes read it via
-    /// `compute_value_no_refresh`. `None` until the first full eval lands.
-    #[doc(hidden)]
-    pub accepted_state: RefCell<Option<AcceptedState>>,
-    /// Cell-based diagnostic counters. Bumped by outer.rs, profile_shape.rs,
-    /// fit_inner_at, and compute_value_no_refresh. Read after fit via
+    /// Cell-based diagnostic counters, bumped by the outer search and
+    /// `fit_inner_at`. Read after fit via
     /// `score.stats().unwrap().snapshot()`.
     pub stats: crate::stats::FitStats,
     /// Last converged `η̂` from a prior PIRLS solve, kept across outer
@@ -188,49 +157,13 @@ where
 
     fn bound_jump_axes(&self) -> Option<Vec<bool>> {
         let mut axes = vec![false; self.s_list.len()];
-        axes.extend(
-            self.family_base
-                .loss
-                .shape_axis_step_caps()
-                .iter()
-                .map(|_| true),
-        );
+        axes.extend(self.family_base.loss.shape_axis_saturates());
         Some(axes)
     }
 
     fn axis_bounds(&self) -> Option<Vec<(f64, f64)>> {
-        // ρ axes: bounded above where the criterion stops being computable.
-        // `A = X'WX + Σλ_jS_j` is factorised as is, so once λ_j·S_j dwarfs X'WX
-        // the penalty's null-space directions (a smooth's linear part is not
-        // axis-aligned) are recovered from a cancellation of order
-        // eps·λ_j·max diag S_j / max diag X'X. Past `grad_tol / eps` that
-        // round-off exceeds the gradient tolerance, the REML surface acquires
-        // a slope of its own, and the outer Newton follows it: on a n=66 scat
-        // draw the gradient at fixed shape read −6.8e-6 at ρ=20, −1.1e-2 at
-        // ρ=30, −11 at ρ=38.6 (the true gradient decays like 1/λ), and the
-        // fit came back at λ=5.7e16 with edf 2.63 on what is a straight line
-        // at edf 2.0000. mgcv avoids the region by reparameterising
-        // (Wood 2011 Appendix B); until gamrs does, the box ends where the
-        // arithmetic does. The lower bound stays wide: λ→0 costs nothing.
-        let p = self.x_design.ncols();
-        let xtx_diag_max = (0..p)
-            .map(|c| self.x_design.column(c).mapv(|v| v * v).sum())
-            .fold(0.0_f64, f64::max)
-            .max(f64::MIN_POSITIVE);
-        let cond_limit = crate::outer::NewtonOpts::default().grad_tol / f64::EPSILON;
-        let mut bnds: Vec<(f64, f64)> = self
-            .s_list
-            .iter()
-            .map(|s_j| {
-                let s_diag_max = s_j.diag().iter().cloned().fold(0.0_f64, f64::max);
-                let hi = if s_diag_max > 0.0 {
-                    (cond_limit * xtx_diag_max / s_diag_max).ln().min(50.0)
-                } else {
-                    50.0
-                };
-                (-50.0, hi)
-            })
-            .collect();
+        let b = crate::outer::RHO_BOX;
+        let mut bnds = vec![(-b, b); self.s_list.len()];
         bnds.extend(self.family_base.loss.shape_axis_bounds());
         Some(bnds)
     }

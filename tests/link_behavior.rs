@@ -191,3 +191,26 @@ fn logit_link_clamps_endpoints_finite() {
     }
     assert!(l.link(0.0) < 0.0 && l.link(1.0) > 0.0, "endpoint signs");
 }
+
+/// `V(μ)` and `g'(μ)` must see the same μ, or a row fitted far into the tail gets a
+/// growing weight `1/(V·g'²)` instead of a vanishing one.
+#[test]
+fn iteration_weight_vanishes_in_the_tail() {
+    let logit = |eta: f64| {
+        let mu = LogitLink.inverse_link(eta);
+        1.0 / (mu * (1.0 - mu) * LogitLink.d_link_dmu(mu).powi(2))
+    };
+    let log = |eta: f64| {
+        let mu = LogLink.inverse_link(eta);
+        1.0 / (mu * LogLink.d_link_dmu(mu).powi(2))
+    };
+    for eta in [-800.0, -200.0, -40.0, -31.0] {
+        for (name, w) in [
+            ("logit", logit(eta)),
+            ("logit, upper", logit(-eta)),
+            ("log", log(eta)),
+        ] {
+            assert!(w > 0.0 && w < 1e-12, "{name} at eta={eta}: weight {w:e}");
+        }
+    }
+}

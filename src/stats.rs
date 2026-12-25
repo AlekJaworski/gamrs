@@ -22,8 +22,7 @@ pub struct FitStats {
     /// Line-search trial points evaluated across all outer iters
     /// (Armijo-halving steps, including the accepted one).
     pub(crate) line_search_trials: Cell<usize>,
-    /// NoRefresh IFT-shortcut probes attempted (Phase A in
-    /// `profile_shape.rs` / `outer.rs` two-phase line search).
+    /// NoRefresh IFT-shortcut probes attempted in the line search.
     pub(crate) no_refresh_attempts: Cell<usize>,
     /// NoRefresh probes that returned a value (i.e. the family allowed
     /// it and the η/μ guardrails passed). Hits / attempts is the IFT

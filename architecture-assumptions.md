@@ -71,9 +71,7 @@ solver a shape family uses is `ShapeInnerBuilder`; the linear algebra is
 **C4. The outer search knows only the score.** An `OuterSolver` sees
 `ScoreDerivatives` and nothing about families or bases. Searches that are not
 `OuterSolver`s today: `fellner_schall_minimize` (needs the inner fit),
-`FastRemlNewton` (its own `FastRemlScore` trait), `ProfileShapeNewton` (takes
-the shape-aware score itself and profiles each shape axis) and shash's outer
-Newton.
+`FastRemlNewton` (its own `FastRemlScore` trait) and shash's outer Newton.
 
 **C5. One input check.** Every native entry point checks shapes, finite values,
 weights and size in `src/input.rs`. Python adds only what needs column names.

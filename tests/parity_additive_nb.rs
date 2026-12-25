@@ -1,5 +1,5 @@
 //! Parity test for gamrs's multi-smooth `Additive` path with the NegBin
-//! (profile-θ) family against an mgcv `nb()` 2-D additive fixture
+//! family (θ estimated) against an mgcv `nb()` 2-D additive fixture
 //! (`y ~ s(x0) + s(x1)`). Confirms the shape-aware REML score handles a
 //! per-term penalty list AND a profiled shape parameter simultaneously.
 

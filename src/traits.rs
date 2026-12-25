@@ -70,6 +70,11 @@ pub trait Link {
     /// `d⁴η/dμ⁴`. The exact outer Hessian of a Newton-weight
     /// `log|H|` needs `∂²W/∂η²`, one order past `d3_link_dmu`.
     fn d4_link_dmu(&self, mu: f64) -> f64;
+    /// Whether `inverse_link` holds μ at this value for every η beyond some point,
+    /// so that nothing computed from it moves with η there.
+    fn is_held(&self, _mu: f64) -> bool {
+        false
+    }
     /// `True` when the link is the canonical link for the loss it's paired
     /// with — lets InnerSolver collapse Newton to Fisher. Default `false`
     /// (caller must opt in for each (Loss, Link) pair).

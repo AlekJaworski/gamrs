@@ -312,7 +312,6 @@ fn scat_criterion_matches_mgcv_on_its_own_sp_ladder() {
         inner_builder: PirlsInnerBuilder,
         profile: FixedAtOneProfile,
         _solver: std::marker::PhantomData,
-        accepted_state: std::cell::RefCell::new(None),
         last_fit: std::cell::RefCell::new(None),
         accepted_fit: std::cell::RefCell::new(None),
         stats: gamrs::stats::FitStats::new(),

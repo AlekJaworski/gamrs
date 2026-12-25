@@ -1,6 +1,6 @@
 """Parity tier — multi-smooth shape-managed families through the Python API.
 
-Validates the multi-smooth `Additive` path for NegBin (profile-θ) and Tweedie
+Validates the multi-smooth `Additive` path for NegBin (θ estimated) and Tweedie
 (both profile-p and fixed-p) against mgcv 2-D additive fixtures, at the FFI
 boundary the Rust tests don't touch. Also locks the Tweedie p-kwarg toggle:
 omit `tweedie_p` → profile-p (p estimated, 2 shape params); pass `tweedie_p`
@@ -32,7 +32,7 @@ def _fit_additive_cr(fx, family, **kwargs):
 
 
 def test_additive_nb_parity():
-    """NegBin profile-θ, 2-D additive. Rust bar 5e-3; observed ~1.4e-3."""
+    """NegBin with θ estimated, 2-D additive. Rust bar 5e-3; observed ~1.4e-3."""
     fitted, rel = _fit_additive_cr(load_fixture("2d_nb_log_n600_k8_cr"), "nb", theta=5.0)
     assert fitted.converged
     assert len(fitted.rho) == 2
@@ -281,6 +281,23 @@ def test_gaussian_flat_smooths_with_extreme_covariate_values():
         _, low, high = g.predict_ci(x)
         se = (high - low) / 2 / 1.959964
         np.testing.assert_allclose(se, case["se"], rtol=1e-2)
+
+
+def test_glm_search_reaches_mgcvs_optimum():
+    """From ``scripts/r/gen_glm_search_fixture.R``: Tweedie took the wrong one of
+    two minima in p, negative binomial stopped with θ still moving, and Gamma's
+    first inner step was accepted unchecked and blew up."""
+    fx = load_fixture("glm_search")
+    terms = [gamrs.CrTerm(i, k=fx["k"]) for i in range(2)]
+    for case in fx["cases"]:
+        x = np.column_stack([case["a"], case["b"]])
+        y = np.asarray(case["y"], dtype=float)
+        fitted = np.asarray(case["fitted"])
+        g = gamrs.Gam(family=case["family"], terms=terms, method="REML").fit(x, y)
+        assert g.stop_reason_ == "full convergence", case["family"]
+        assert g.reml_value_ == pytest.approx(case["reml"], abs=2e-3), case["family"]
+        assert g.edf_total_ == pytest.approx(case["edf"], abs=2e-3), case["family"]
+        np.testing.assert_allclose(g.predict(x), fitted, atol=1e-3 * fitted.std())
 
 
 def test_more_coefficients_than_rows():

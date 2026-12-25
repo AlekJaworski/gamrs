@@ -11,7 +11,6 @@
 //! structural defence against the closed-form-vs-FD drift bug class.
 
 use ndarray::{Array1, Array2};
-use ndarray_linalg::{Eigh, UPLO};
 
 pub mod brent;
 pub mod estimate_theta;
@@ -26,7 +25,6 @@ pub use magic::Magic;
 pub use mgcv_newton::MgcvNewton;
 
 use step::inf_norm;
-pub(crate) use step::{nothing_left_to_gain, project_onto_box};
 
 use crate::error::Result;
 use crate::traits::{OuterFit, OuterSolver, ScoreDerivatives};
@@ -508,94 +506,4 @@ where
         converged: false,
         stop: crate::traits::StopReason::IterationLimit,
     })
-}
-
-/// Project the symmetric Hessian to a positive-definite form by
-/// flooring each eigenvalue at `floor`. Conservative "floor-only"
-/// behaviour: negative eigenvalues get clamped to `floor` (small
-/// positive), which produces tiny Newton steps in those directions
-/// rather than full-magnitude flipped descent steps.
-///
-/// For the proper Gill-Murray-Wright recipe (ABS + relative floor),
-/// see [`make_psd_gmw`]. GMW requires diagonal preconditioning to be
-/// stable across families (without preconditioning, the ABS produces
-/// over-large steps that destabilise scat / TDist fits).
-///
-/// `pub(crate)` so `fit::profile_shape` can share this canonical
-/// implementation rather than maintain a duplicate.
-pub(crate) fn make_psd(h: &Array2<f64>, floor: f64) -> Array2<f64> {
-    let d = h.nrows();
-    if d == 0 {
-        return h.clone();
-    }
-    if d == 1 {
-        let mut out = h.clone();
-        if out[[0, 0]] < floor {
-            out[[0, 0]] = floor;
-        }
-        return out;
-    }
-    // Symmetrise (kills FD-induced asymmetry that would otherwise make
-    // eigh use only the lower triangle).
-    let mut sym = h.clone();
-    for i in 0..d {
-        for j in i + 1..d {
-            let avg = 0.5 * (sym[[i, j]] + sym[[j, i]]);
-            sym[[i, j]] = avg;
-            sym[[j, i]] = avg;
-        }
-    }
-    let (eigs, vecs) = match sym.eigh(UPLO::Lower) {
-        Ok(p) => p,
-        Err(_) => {
-            // Fallback: diagonal floor only.
-            let mut out = sym;
-            for i in 0..d {
-                if out[[i, i]] < floor {
-                    out[[i, i]] = floor;
-                }
-            }
-            return out;
-        }
-    };
-    let mut floored = Array2::<f64>::zeros((d, d));
-    for k in 0..d {
-        let lam = eigs[k].max(floor);
-        let v = vecs.column(k);
-        for i in 0..d {
-            for j in 0..d {
-                floored[[i, j]] += lam * v[i] * v[j];
-            }
-        }
-    }
-    floored
-}
-
-/// Project the symmetric Hessian onto the positive-definite cone by
-/// flooring its eigenvalues at `floor`. Matches mgcv's
-/// `gam.fit3.r:1397-1417` approach: if `H = Q diag(λ_i) Q'`, return
-/// `Q diag(max(λ_i, floor)) Q'`. Guarantees the Newton step is a descent
-/// direction even when the analytic / FD Hessian is indefinite (common
-/// at the start of joint-θ scat optimisation where σ² and ν are far from
-/// their optima).
-///
-/// 1-D case (Phase 0 / 1): degenerates to `max(h, floor)`. 2-D+ case
-/// (Phase 2 scat): full eigendecomposition.
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ndarray::array;
-
-    #[test]
-    fn psd_fix_lifts_negative_eigenvalues() {
-        // Saddle-point Hessian — first eigenvalue negative. PSD-fix
-        // should flip it to `floor`, leaving the positive one untouched.
-        let h = array![[-1.0, 0.0], [0.0, 2.0]];
-        let fixed = make_psd(&h, 1e-8);
-        let (eigs, _) = fixed.eigh(UPLO::Lower).unwrap();
-        let mut sorted = eigs.to_vec();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert!((sorted[0] - 1e-8).abs() < 1e-12, "small eig {}", sorted[0]);
-        assert!((sorted[1] - 2.0).abs() < 1e-12, "large eig {}", sorted[1]);
-    }
 }

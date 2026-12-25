@@ -250,6 +250,13 @@ pub trait Loss {
     fn shape_axis_step_caps(&self) -> Vec<f64> {
         vec![0.5; self.n_shape_params()]
     }
+
+    /// Per-shape-axis: whether the criterion keeps falling towards a bound once it is
+    /// concave there, so that the outer search may step straight to that bound.
+    fn shape_axis_saturates(&self) -> Vec<bool> {
+        vec![true; self.n_shape_params()]
+    }
+
     /// Per-shape-axis (lo, hi) bounds clamped after each accepted Newton
     /// step. Length `n_shape_params()`. Default `(-10.0, 10.0)` — covers
     /// every gamrs Loss's transform domain (log of positive scales, log

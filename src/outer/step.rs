@@ -428,10 +428,6 @@ pub(super) fn l2_norm(v: &Array1<f64>) -> f64 {
 /// in the high-curvature directions and breaks convergence. Pair with
 /// the preconditioning step in the Newton driver.
 ///
-/// Used by the joint Newton in `outer.rs` (preconditioned) and the
-/// ρ-only Newton in `profile_shape.rs` (1-D, so preconditioning is
-/// trivial / vacuous).
-#[allow(dead_code)]
 pub(super) fn make_psd_gmw(h: &Array2<f64>, floor: f64) -> Array2<f64> {
     let d = h.nrows();
     if d == 0 {

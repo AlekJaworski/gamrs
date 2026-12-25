@@ -485,7 +485,6 @@ where
         inner_builder: inner_builder.clone(),
         profile,
         _solver: PhantomData,
-        accepted_state: std::cell::RefCell::new(None),
         last_fit: std::cell::RefCell::new(None),
         accepted_fit: std::cell::RefCell::new(None),
         stats: crate::stats::FitStats::new(),

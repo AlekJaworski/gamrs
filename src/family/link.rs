@@ -87,6 +87,9 @@ impl Link for LogLink {
         let m = mu.max(eps);
         -6.0 / (m * m * m * m).max(eps)
     }
+    fn is_held(&self, mu: f64) -> bool {
+        mu <= f64::EPSILON
+    }
     fn is_canonical(&self) -> bool {
         // log IS the canonical link for Poisson.
         true
@@ -135,6 +138,9 @@ impl Link for LogitLink {
     fn d4_link_dmu(&self, mu: f64) -> f64 {
         let m = mu.clamp(MU_MIN, MU_MAX);
         -6.0 / m.powi(4) + 6.0 / (1.0 - m).powi(4)
+    }
+    fn is_held(&self, mu: f64) -> bool {
+        mu.min(1.0 - mu) <= f64::EPSILON
     }
     fn is_canonical(&self) -> bool {
         // Logit IS the canonical link for Bernoulli/Binomial.

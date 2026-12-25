@@ -173,8 +173,21 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                 (b, factor)
             };
 
-            let (beta_try, eta_try, dev_try, pdev_try, mu_try_opt, accepted) =
-                self.halve_step(&xs, &prior_w, &s_total, beta_trial, &beta, pdev, it == 0);
+            // The first step has no accepted point to be judged against. mgcv
+            // (`gam.fit3`) uses the constant model, and halves towards it.
+            let null = if it == 0 {
+                self.null_model(&prior_w)
+            } else {
+                None
+            };
+            let (beta_old, pdev_old) = match &null {
+                Some((b, d)) => (b, *d),
+                None => (&beta, pdev),
+            };
+            let unjudged = it == 0 && null.is_none();
+            let (beta_try, eta_try, dev_try, pdev_try, mu_try_opt, accepted) = self.halve_step(
+                &xs, &prior_w, &s_total, beta_trial, beta_old, pdev_old, unjudged,
+            );
 
             if accepted {
                 let dev_change = (dev - dev_try).abs() / (dev.abs() + 1e-30);
@@ -414,6 +427,20 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         }
     }
 
+    /// `β` and deviance of the constant model `μ = ȳ`, mgcv's `null.coef`. `None`
+    /// without a leading intercept column.
+    fn null_model(&self, prior_w: &Array1<f64>) -> Option<(Array1<f64>, f64)> {
+        if self.x_design.column(0).iter().any(|&v| v != 1.0) {
+            return None;
+        }
+        let mean = self.y.mean()?;
+        let mut beta = Array1::<f64>::zeros(self.x_design.ncols());
+        beta[0] = self.family.link.link(mean);
+        let mu = Array1::from_elem(self.y.len(), self.family.link.inverse_link(beta[0]));
+        let dev = self.compute_deviance(&mu, prior_w);
+        (beta[0].is_finite() && dev.is_finite()).then_some((beta, dev))
+    }
+
     /// The Fisher weight `W = 1/(V·g'²)` of one row and `dW/dη`.
     fn fisher_weight(&self, mu: f64) -> (f64, f64) {
         let v1 = self.family.variance.d_variance(mu);
@@ -421,7 +448,12 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
         let g1 = self.family.link.d_link_dmu(mu);
         let g2 = self.family.link.d2_link_dmu(mu);
         let w = 1.0 / (v * g1 * g1);
-        (w, w * (-v1 / v - 2.0 * g2 / g1) / g1)
+        let dw_deta = if self.family.link.is_held(mu) {
+            0.0
+        } else {
+            w * (-v1 / v - 2.0 * g2 / g1) / g1
+        };
+        (w, dw_deta)
     }
 
     /// Rebuild A at the current β and factor it — initial β=0

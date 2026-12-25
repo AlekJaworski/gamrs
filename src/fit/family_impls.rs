@@ -32,7 +32,6 @@ use super::canonical::FamilyFitWithSolver;
 use super::driver::{fit_pirls_envelope, fit_shape_aware};
 use super::driver::{LambdaInit, MgcvInit};
 use super::gaussian::fit_gaussian_from_prep;
-use super::profile_shape::fit_shape_aware_profile;
 use super::quantile::fit_quantile_from_prep;
 use super::{check_y_in_unit, check_y_nonneg, check_y_positive, FittedGam, LinkKind};
 
@@ -243,13 +242,7 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, NegBinVariance, S> for NegBin
         theta0_vec.push(init_theta.ln());
         let theta0 = Array1::from_vec(theta0_vec);
 
-        // NegBin uses the profile-θ driver — port of mgcv_rust's NegBin
-        // outer-Newton pattern at `src/smooth.rs:1866-1869` + `3562-3637`:
-        // M-dim ρ-Newton + sequential 1-D log(θ) profile Newton each
-        // outer iter. PIRLS economy matches mgcv_rust's (~4 PIRLS/iter vs
-        // the joint Newton's ~9), closing the 11× perf gap vs mgcv_rust
-        // on `1d_nb_log_n300`.
-        fit_shape_aware_profile::<_, _, _, _, S, _, _>(
+        fit_shape_aware::<_, _, _, _, _, S, _, _>(
             prep,
             x,
             y,
@@ -257,6 +250,7 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, NegBinVariance, S> for NegBin
             negbin_log(init_theta),
             theta0,
             PirlsInnerBuilder,
+            FixedAtOneProfile,
             move |theta| {
                 let mut f = negbin_log(init_theta);
                 f.set_shape_params(&[theta[n_terms]]);
@@ -446,7 +440,19 @@ impl<S: LinearSolver> FamilyFitWithSolver<LogLink, TweedieVariance, S> for Tweed
         let rho_init =
             MgcvInit::glm(&family, y, prior_weights).init(y, &prep.x_design, &prep.s_list);
         let mut theta0_vec: Vec<f64> = rho_init.to_vec();
-        theta0_vec.push(init_phi.ln());
+        // mgcv's start, a tenth of the null model's mean deviance. The criterion can have
+        // two minima in p, and from φ = 1 the search took the wrong one.
+        let null_scale = {
+            let mean = Array1::from_elem(y.len(), y.mean().unwrap_or(1.0));
+            let weights = prior_weights.map_or_else(|| Array1::ones(y.len()), |w| w.to_owned());
+            (family.loss).deviance_sum(y, mean.view(), weights.view()) / y.len() as f64
+        };
+        let start_phi = if null_scale > 0.0 && null_scale.is_finite() {
+            null_scale / 10.0
+        } else {
+            init_phi
+        };
+        theta0_vec.push(start_phi.ln());
         if profile_p {
             // Only present when p is profiled.
             theta0_vec.push(crate::family::tweedie::tweedie_theta_from_p(init_p));

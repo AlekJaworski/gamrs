@@ -55,7 +55,6 @@ pub(crate) use family_impls::scat_response_scale;
 pub mod gaussian;
 #[cfg(feature = "persistence")]
 mod persistence;
-pub(crate) mod profile_shape;
 pub mod qgam;
 pub mod quantile;
 pub mod shape_constrained;

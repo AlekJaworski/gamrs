@@ -16,7 +16,6 @@ use super::super::profile::Profile;
 use super::builder::ShapeInnerBuilder;
 use super::score::{FrozenBetaCtx, ShapeAwareEnvelopeScore};
 
-mod no_refresh;
 mod shape_ift;
 
 impl<L, K, V, B, P, S> ShapeAwareEnvelopeScore<L, K, V, B, P, S>
