@@ -81,6 +81,7 @@ where
 {
     let prior = prior_weights.map(|w| w.to_owned());
     let n = x.nrows();
+    let (basis, prep) = prep.into_penalty_space()?;
 
     let pirls_opts = PirlsOpts {
         dev_rel_tol: family_base.loss.pirls_dev_rel_tol(),
@@ -144,10 +145,10 @@ where
 
     let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
     let scale = scale_fn(&family_final, &final_fit, &outer.theta);
-    let vcov = compute_vcov(
+    let vcov = basis.leave_cov(&compute_vcov(
         &final_fit,
         family_final.loss.fixed_dispersion().unwrap_or(scale),
-    );
+    ));
     let lambda_vec: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
     let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
 
@@ -158,7 +159,7 @@ where
     };
 
     Ok(FittedGam {
-        beta: final_fit.beta,
+        beta: basis.leave(&final_fit.beta),
         rho: rho_hat,
         lambda: lambda_vec,
         scale,

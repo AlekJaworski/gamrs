@@ -265,6 +265,7 @@ where
     let n = x.nrows();
     let n_terms = prep.s_list.len();
     let rho0 = MgcvInit::glm(&family, y, prior_weights).init(y, &prep.x_design, &prep.s_list);
+    let (basis, prep) = prep.into_penalty_space()?;
     let pirls: PirlsInner<L, K, V, S> = PirlsInner {
         x_design: prep.x_design.clone(),
         y: y.to_owned(),
@@ -330,14 +331,14 @@ where
         .loss
         .fixed_dispersion()
         .unwrap_or_else(|| fletcher_scale(&score.inner, &final_fit, edf));
-    let vcov = compute_vcov(&final_fit, scale);
+    let vcov = basis.leave_cov(&compute_vcov(&final_fit, scale));
     let rho_hat = outer.theta.clone();
     let lambda_hat: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
     let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
     let reml_value = outer.value - score.loss.omitted_log_lik(y, prior_weights);
 
     Ok(FittedGam {
-        beta: final_fit.beta,
+        beta: basis.leave(&final_fit.beta),
         rho: rho_hat,
         lambda: lambda_hat,
         scale,
@@ -464,6 +465,7 @@ where
     // via ShapeAwareEnvelopeScore.
     let prior = prior_weights.map(|w| w.to_owned());
     let n = x.nrows();
+    let (basis, prep) = prep.into_penalty_space()?;
 
     let pirls_opts = PirlsOpts {
         dev_rel_tol: family_base.loss.pirls_dev_rel_tol(),
@@ -525,10 +527,10 @@ where
 
     let edf = compute_edf(&prep.x_design, &final_fit.a_weights, &final_fit);
     let scale = scale_fn(&family_final, &final_fit, &outer.theta);
-    let vcov = compute_vcov(
+    let vcov = basis.leave_cov(&compute_vcov(
         &final_fit,
         family_final.loss.fixed_dispersion().unwrap_or(scale),
-    );
+    ));
     let lambda_vec: Array1<f64> = rho_hat.iter().map(|&r| r.exp()).collect();
     let edf_per_term = compute_edf_per_term(&prep.s_list, &prep.s_cols, &rho_hat, &final_fit);
 
@@ -543,7 +545,7 @@ where
     };
 
     Ok(FittedGam {
-        beta: final_fit.beta,
+        beta: basis.leave(&final_fit.beta),
         rho: rho_hat,
         lambda: lambda_vec,
         scale,
