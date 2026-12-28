@@ -277,8 +277,9 @@ where
         }
         ((&eigvecs / &eigs).dot(&eigvecs.t()), eigen_log_det(&eigs))
     };
+    let lev_uw = x_design.split().leverage(a_inv.view());
     Some(tk_kkt_inputs_from(
-        family, y, mu, beta, prior_w, x_design, s_list, s_blocks, rho, a_inv, log_det,
+        family, y, mu, beta, prior_w, x_design, s_list, s_blocks, rho, a_inv, lev_uw, log_det,
     ))
 }
 
@@ -295,6 +296,7 @@ pub(crate) fn tk_kkt_inputs_from<L, K, V>(
     s_blocks: &[crate::design::PenaltyBlock],
     rho: &Array1<f64>,
     a_inv: Array2<f64>,
+    lev_uw: Array1<f64>,
     log_det: Option<f64>,
 ) -> super::super::TkKKTInputs
 where
@@ -348,8 +350,6 @@ where
         let f2 = (q * q + dq) * alpha + 2.0 * q * dalpha_dmu + d2alpha;
         a2[i] = prior_w[i] * wf * (f2 - f1 * g2n) / (g_prime_mu * g_prime_mu);
     }
-
-    let lev_uw = xs.leverage(a_inv.view());
 
     // Per-term b1_k = -λ_k · A_newton⁻¹ · S_k · β; eta1_k = X · b1_k;
     // tr(A_newton⁻¹ · S_k). Multi-smooth port of mgcv_rust
@@ -412,7 +412,15 @@ pub(crate) fn newton_log_det_rho_hessian(
         .collect();
     let ai_aj: Vec<Array2<f64>> = (0..m)
         .map(|j| {
-            let mut a_j = xs.xtwx_blocked((&tk.a1 * &tk.eta1_per_term[j]).view());
+            let dw = &tk.a1 * &tk.eta1_per_term[j];
+            // tr(A⁻¹X'|dW|X), a bound on all this product could add to the
+            // log-determinant: nothing for a λ at either end of its range.
+            let reach: f64 = dw.iter().zip(&tk.lev_uw).map(|(d, h)| (d * h).abs()).sum();
+            let mut a_j = if reach < 1e-10 {
+                Array2::zeros(a_inv.raw_dim())
+            } else {
+                xs.xtwx_blocked(dw.view())
+            };
             let r = s_blocks[j].range.clone();
             a_j.slice_mut(s![r.clone(), r.clone()])
                 .scaled_add(lambda[j], &s_list[j].slice(s![r.clone(), r]));

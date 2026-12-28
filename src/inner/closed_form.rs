@@ -190,5 +190,6 @@ fn gaussian_inner_solve_cached<S: LinearSolver>(
         dw_deta: None,
         x_design: None,
         a_inv_cache: Default::default(),
+        leverage_cache: Default::default(),
     })
 }

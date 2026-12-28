@@ -126,6 +126,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver> I
             dw_deta: None,
             x_design: None,
             a_inv_cache: Default::default(),
+            leverage_cache: Default::default(),
         })
     }
 
@@ -219,6 +220,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver> I
             s_blocks,
             rho,
             fit.a_inv_ref().clone(),
+            fit.leverage(&self.x_design).clone(),
             None,
         );
         self.newton_log_det_hessian(fit, rho, s_blocks, &tk)

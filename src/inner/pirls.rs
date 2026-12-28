@@ -275,6 +275,7 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
             dw_deta: Some(dw_deta),
             x_design: Some(self.x_design.clone()),
             a_inv_cache: Default::default(),
+            leverage_cache: Default::default(),
         })
     }
 
@@ -661,10 +662,10 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver>
                     }
                 }
             };
-        let lev = xs.leverage(a_inv.view());
+        let lev = fit.leverage(&self.x_design);
         Some(
             db.iter()
-                .map(|db| (&dw_deta * &xs.dot_vec(db.view()) * &lev).sum())
+                .map(|db| (&dw_deta * &xs.dot_vec(db.view()) * lev).sum())
                 .collect(),
         )
     }

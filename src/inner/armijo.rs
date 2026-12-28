@@ -117,7 +117,7 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         let dw_deta = fit.dw_deta.as_ref()?;
         let xs = self.x_design.split();
         let a_inv = fit.a_inv_ref();
-        let lev = xs.leverage(a_inv.view());
+        let lev = fit.leverage(&self.x_design);
         Some(
             (self.s_list.iter().zip(s_blocks).enumerate())
                 .map(|(k, (s_k, b))| {
@@ -125,7 +125,7 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
                         .s_dot(s_k.view(), fit.beta.view())
                         .mapv(|v| -rho[k].exp() * v);
                     let db = a_inv.dot(&rhs);
-                    (dw_deta * &xs.dot_vec(db.view()) * &lev).sum()
+                    (dw_deta * &xs.dot_vec(db.view()) * lev).sum()
                 })
                 .collect(),
         )
@@ -161,7 +161,7 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         let tk = super::TkKKTInputs {
             a1,
             a2,
-            lev_uw: xs.leverage(a_inv.view()),
+            lev_uw: fit.leverage(&self.x_design).clone(),
             eta1_per_term,
             tr_a_newton_inv_s_per_term,
             a_newton_inv: a_inv,
@@ -423,6 +423,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             dw_deta: Some(dw_deta),
             x_design: Some(self.x_design.clone()),
             a_inv_cache: Default::default(),
+            leverage_cache: Default::default(),
         })
     }
 }
