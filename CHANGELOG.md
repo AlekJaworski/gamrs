@@ -7,6 +7,8 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.25.2] — 2026-12-28
+
 ### Fixed
 
 - **Models with more coefficients than rows fit again.** 0.25.0 refused them,
