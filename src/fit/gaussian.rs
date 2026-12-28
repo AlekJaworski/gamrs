@@ -53,6 +53,7 @@ pub(crate) fn fit_gaussian_from_prep_with<S: LinearSolver, O: OuterSolver>(
         weights: weights.map(|w| w.to_owned()),
     }
     .init(y, &prep.x_design, &prep.s_list);
+    let (basis, prep) = prep.into_penalty_space()?;
     let (score, outer) = gaussian_reml::<S, O>(
         &prep.x_design,
         &prep.s_list,
@@ -96,9 +97,9 @@ pub(crate) fn fit_gaussian_from_prep_with<S: LinearSolver, O: OuterSolver>(
         f64::NAN
     };
 
-    let vcov = compute_vcov(&final_fit, scale);
+    let vcov = basis.leave_cov(&compute_vcov(&final_fit, scale));
     Ok(FittedGam {
-        beta: final_fit.beta,
+        beta: basis.leave(&final_fit.beta),
         rho: rho_hat,
         lambda: lambda_hat,
         scale,

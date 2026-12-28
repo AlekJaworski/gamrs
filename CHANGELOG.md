@@ -7,6 +7,42 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.25.2] — 2026-12-28
+
+### Fixed
+
+- **Models with more coefficients than rows fit again.** 0.25.0 refused them,
+  wrongly citing mgcv: mgcv fits them, and so did gamrs up to 0.24.1. A
+  model is now refused only where its unpenalised coefficients alone use up the
+  rows.
+- **Gaussian `REML` fits with a few extreme covariate values could be badly
+  wrong.** Where a smooth is flat its λ heads to infinity, and rounding in the
+  penalty's null space then outweighed the data: the search ended on
+  "step failed", up to 17 sd from mgcv's fit. These fits now run in mgcv's total
+  penalty space, as quantile fits already did. On 960 fits of real data against
+  mgcv, 5 were off by more than 0.8 sd somewhere; now none is by more than 0.08,
+  and there gamrs's REML is the lower. Other fits' predictions move by at most 1e-8 of
+  their size. Small Gaussian fits take 10-20% more CPU instructions.
+- **Tweedie with `p` estimated could settle on the wrong `p`.** The criterion
+  can have two minima in `p`; the search now starts from mgcv's scale and no
+  longer jumps to the end of the range. On 36 simulated datasets, 5 had a REML up
+  to 9 worse than mgcv's; now none is worse by more than 0.002. Single fits take
+  between a quarter fewer and twice as many CPU instructions.
+- **Negative binomial reported convergence with θ still moving** when counts are
+  nearly Poisson, up to 0.14 REML short of mgcv on 6 of 24 simulated datasets.
+  θ and the smoothing parameters are now searched together, and all 24 agree.
+- **Gamma fits with most responses near zero failed or came out far too high**,
+  with either link. The first step of the inner fit was taken unchecked; it is now
+  held against the constant model, as mgcv does.
+- **Binomial, Poisson and other log- and logit-link fits hold the fitted mean
+  where R does.** A row fitted far into the tail got a growing weight instead of a
+  vanishing one, so data that a term separates perfectly could end far from the
+  optimum.
+- **Every family's `REML` fit runs in mgcv's total penalty space**, and the scaled-t
+  and Tweedie smoothing parameters are no longer capped early, which ended some
+  fits on "step failed". On 351 comparison fits, predictions move by at most 0.1%
+  of the largest value, and by less than 0.001% on all but seven.
+
 ## [0.25.1] — 2026-12-23
 
 ### Changed

@@ -288,7 +288,7 @@ where
         let mu_i = mu[i];
         let var_i = family.variance.variance(mu_i).max(1e-300);
         let g_prime_mu = family.link.d_link_dmu(mu_i);
-        if g_prime_mu.abs() < 1e-12 {
+        if g_prime_mu.abs() < 1e-12 || family.link.is_held(mu_i) {
             continue;
         }
         let v_prime = family.variance.d_variance(mu_i);

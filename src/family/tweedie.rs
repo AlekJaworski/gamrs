@@ -280,16 +280,22 @@ impl Loss for Tweedie {
         }
     }
 
-    /// `log φ` keeps the default ±10. The p axis needs more: near either end
-    /// of mgcv's map the score is `∝ e^θ`, so the decrease still on offer
-    /// equals the gradient. Stopping at θ = −10 forfeited 0.41 REML units on
-    /// Poisson-like data, where p belongs at 1.01; at −30 that is `e^{-20}` of it.
     /// `log|H|` off the Newton weights, as mgcv's extended-family `tw()` does
     /// (log link is not Tweedie's canonical link). Matched-λ, the Fisher
     /// version drifted 3.9e-5 against mgcv's criterion across λ.
     fn use_newton_irls(&self) -> bool {
         true
     }
+
+    /// The best `p` is usually inside its range, and the criterion is flat at both ends.
+    fn shape_axis_saturates(&self) -> Vec<bool> {
+        vec![false; self.n_shape_params()]
+    }
+
+    /// `log φ` keeps the default ±10. The p axis needs more: near either end
+    /// of mgcv's map the score is `∝ e^θ`, so the decrease still on offer
+    /// equals the gradient. Stopping at θ = −10 forfeited 0.41 REML units on
+    /// Poisson-like data, where p belongs at 1.01; at −30 that is `e^{-20}` of it.
     fn shape_axis_bounds(&self) -> Vec<(f64, f64)> {
         if self.profile_p {
             vec![(-10.0, 10.0), (-30.0, 30.0)]

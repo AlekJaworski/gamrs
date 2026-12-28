@@ -302,7 +302,13 @@ pub fn fit_shash(
     let dropped = [drop_mu, drop_tau, drop_eps, drop_phi];
 
     let block_p = [x_mu.ncols(), x_tau.ncols(), x_eps.ncols(), x_phi.ncols()];
-    check_size(y.len(), block_p.iter().sum())?;
+    let p: usize = block_p.iter().sum();
+    let penalised: usize = [&pen_mu, &pen_tau, &pen_eps, &pen_phi]
+        .into_iter()
+        .flatten()
+        .map(|s| s.rank)
+        .sum();
+    check_size(y.len(), p, p - penalised)?;
 
     // ── Warm-start β via the phase-3 initialiser (ridge 0.0), packed at the
     //    ShashBlocks block offsets (μ at 0, then τ, ε, φ). ──

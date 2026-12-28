@@ -234,6 +234,11 @@ impl DesignMatrix {
         Self::build(self.0.x.clone(), true)
     }
 
+    /// `f` of the matrix, its products formed as this one's.
+    pub(crate) fn map(&self, f: impl FnOnce(&Array2<f64>) -> Array2<f64>) -> Self {
+        Self::build(f(&self.0.x), self.0.fast)
+    }
+
     pub(crate) fn split(&self) -> SplitDesign<'_> {
         let x = self.0.x.view();
         let split = self.0.split.get_or_init(|| ColumnSplit::of(x));

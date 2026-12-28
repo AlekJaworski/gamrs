@@ -154,6 +154,9 @@ impl OuterSolver for NewtonWithHalving {
 
             if !accepted {
                 let converged = step::nothing_left_to_gain(&g, &h, &scaled_step, v, opts.reml_tol);
+                // An axis held at its bound has no gradient left to follow.
+                let descent = step::project_onto_box(&-&g, &theta, axis_bounds.as_ref());
+                let at_minimum = inf_norm(&descent) < grad_tol_abs;
                 return Ok(OuterFit {
                     theta,
                     value: v,
@@ -161,7 +164,7 @@ impl OuterSolver for NewtonWithHalving {
                     iterations: iter + 1,
                     converged,
                     // mgcv accepts a zero step at the minimum; here it fails.
-                    stop: if grad_converged {
+                    stop: if at_minimum {
                         StopReason::Converged
                     } else {
                         StopReason::StepFailed

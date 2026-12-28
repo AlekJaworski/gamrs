@@ -1,6 +1,6 @@
 """Parity tier — multi-smooth shape-managed families through the Python API.
 
-Validates the multi-smooth `Additive` path for NegBin (profile-θ) and Tweedie
+Validates the multi-smooth `Additive` path for NegBin (θ estimated) and Tweedie
 (both profile-p and fixed-p) against mgcv 2-D additive fixtures, at the FFI
 boundary the Rust tests don't touch. Also locks the Tweedie p-kwarg toggle:
 omit `tweedie_p` → profile-p (p estimated, 2 shape params); pass `tweedie_p`
@@ -32,7 +32,7 @@ def _fit_additive_cr(fx, family, **kwargs):
 
 
 def test_additive_nb_parity():
-    """NegBin profile-θ, 2-D additive. Rust bar 5e-3; observed ~1.4e-3."""
+    """NegBin with θ estimated, 2-D additive. Rust bar 5e-3; observed ~1.4e-3."""
     fitted, rel = _fit_additive_cr(load_fixture("2d_nb_log_n600_k8_cr"), "nb", theta=5.0)
     assert fitted.converged
     assert len(fitted.rho) == 2
@@ -262,3 +262,52 @@ def test_tweedie_p_kwarg_toggles_mode():
     for val in (1.3, 1.5, 1.7):
         fix = gamrs.GAM("tw", k=10).fit(x[:, 0], y, tweedie_p=val)
         assert np.asarray(fix._fitted.shape_params).size == 1, "fixed-p drops the p axis"
+
+
+def test_gaussian_flat_smooths_with_extreme_covariate_values():
+    """From ``scripts/r/gen_gaussian_extreme_covariate_fixture.R``: λ heads to
+    infinity, and rounding in the penalty's null space used to end the search
+    on a fit up to 17 sd from mgcv's."""
+    fx = load_fixture("gaussian_extreme_covariate")
+    terms = [gamrs.CrTerm(i, k=fx["k"]) for i in range(2)]
+    for case in fx["cases"]:
+        x = np.column_stack([case["x1"], case["x2"]]).astype(float)
+        y = np.asarray(case["y"], dtype=float)
+        g = gamrs.Gam(family="gaussian", terms=terms, method="REML").fit(x, y)
+        assert g.stop_reason_ == "full convergence"
+        assert g.reml_value_ == pytest.approx(case["reml"], abs=2e-3)
+        assert g.edf_total_ == pytest.approx(case["edf"], abs=1e-2)
+        np.testing.assert_allclose(g.predict(x), case["fitted"], atol=2e-3 * y.std())
+        _, low, high = g.predict_ci(x)
+        se = (high - low) / 2 / 1.959964
+        np.testing.assert_allclose(se, case["se"], rtol=1e-2)
+
+
+def test_glm_search_reaches_mgcvs_optimum():
+    """From ``scripts/r/gen_glm_search_fixture.R``: Tweedie took the wrong one of
+    two minima in p, negative binomial stopped with θ still moving, and Gamma's
+    first inner step was accepted unchecked and blew up."""
+    fx = load_fixture("glm_search")
+    terms = [gamrs.CrTerm(i, k=fx["k"]) for i in range(2)]
+    for case in fx["cases"]:
+        x = np.column_stack([case["a"], case["b"]])
+        y = np.asarray(case["y"], dtype=float)
+        fitted = np.asarray(case["fitted"])
+        g = gamrs.Gam(family=case["family"], terms=terms, method="REML").fit(x, y)
+        assert g.stop_reason_ == "full convergence", case["family"]
+        assert g.reml_value_ == pytest.approx(case["reml"], abs=2e-3), case["family"]
+        assert g.edf_total_ == pytest.approx(case["edf"], abs=2e-3), case["family"]
+        np.testing.assert_allclose(g.predict(x), fitted, atol=1e-3 * fitted.std())
+
+
+def test_more_coefficients_than_rows():
+    """From ``scripts/r/gen_more_coefficients_than_rows_fixture.R``: mgcv fits
+    these, the penalties making up for the missing rows."""
+    for case in load_fixture("more_coefficients_than_rows")["cases"]:
+        x = np.asarray(case["x"], dtype=float)
+        y = np.asarray(case["y"], dtype=float)
+        terms = [gamrs.CrTerm(i, k=case["k"]) for i in range(x.shape[1])]
+        assert 1 + x.shape[1] * (case["k"] - 1) > len(y)
+        g = gamrs.Gam(family=case["family"], terms=terms, method=case["method"]).fit(x, y)
+        assert g.edf_total_ == pytest.approx(case["edf"], abs=1e-2)
+        np.testing.assert_allclose(g.predict(x), case["fitted"], atol=1e-3 * y.std())

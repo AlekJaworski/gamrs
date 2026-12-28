@@ -1,6 +1,6 @@
 //! Negative Binomial with log link.
 
-use crate::traits::{Level1ShapeDerivs, Loss, VarianceFn};
+use crate::traits::{Level1ShapeDerivs, Link, Loss, VarianceFn};
 
 use super::link::LogLink;
 use super::Family;
@@ -125,27 +125,16 @@ impl Loss for NegBin {
         true
     }
 
-    /// NegBin's analytic-Hessian profile-θ Newton converges cleanly to
-    /// loose tolerances. Sweep (`scripts/sweep_tolerances.py`): 5e-6/1e-6
-    /// shows zero ρ̂ drift vs 1e-9 baseline + 24% wall-time win on 1D NB
-    /// (n=300), and no impact on 2D NB (n=600). The mgcv default
-    /// (5e-7/1e-7) over-converges here.
-    fn outer_tuning(&self) -> crate::outer::OuterTuning {
-        crate::outer::OuterTuning {
-            grad_tol: 5.0e-6,
-            reml_tol: 1.0e-6,
-            ..crate::outer::OuterTuning::mgcv_default()
-        }
+    /// As for Tweedie's `p`: with little overdispersion θ has a long way to go.
+    fn shape_axis_step_caps(&self) -> Vec<f64> {
+        vec![2.0]
     }
 
-    /// Loosened from mgcv's `1e-8` (`src/lib.rs:1277`) to `1e-6` because
-    /// NegBin's PIRLS converges slowly (V = μ + μ²/θ is more complex
-    /// than μ or μ²). At 1e-8 we average ~10.6 IRLS iters/call on the
-    /// 1D NB fixture; at 1e-6 we get ~6 iters/call with no measurable
-    /// parity hit (μ rel-err vs mgcv R unchanged at 2.42e-3, ρ̂
-    /// agreement to 1e-5).
-    fn pirls_dev_rel_tol(&self) -> f64 {
-        1.0e-6
+    /// `log θ` up to 14: counts with no overdispersion push θ to infinity, and at
+    /// θ = 1.2e6 the Poisson limit is reached while `lgamma(y + θ) − lgamma(θ)`
+    /// still carries 8 digits.
+    fn shape_axis_bounds(&self) -> Vec<(f64, f64)> {
+        vec![(-10.0, 14.0)]
     }
 
     /// Per-row Level-1 NegBin derivatives `(Dmu3, Dth, Dmuth, Dmu2th)` for
@@ -236,7 +225,7 @@ pub fn negbin_dd_level1(
     for i in 0..n {
         let wt_i = prior_w.map(|w| w[i]).unwrap_or(1.0);
         let yi = y[i];
-        let mu_i = eta[i].exp().max(1e-300);
+        let mu_i = LogLink.inverse_link(eta[i]);
         let mut_t = mu_i + theta;
 
         // ∂³D/∂μ³ = -4y/μ³ + 4(θ+y)/(μ+θ)³.

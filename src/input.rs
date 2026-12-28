@@ -60,12 +60,14 @@ pub(crate) fn check_columns(
     Ok(())
 }
 
-/// mgcv's "Model has more coefficients than data".
-pub(crate) fn check_size(rows: usize, coefficients: usize) -> Result<()> {
-    if coefficients > rows {
+/// More coefficients than rows is a fit, as in mgcv: the penalties make up the
+/// difference. Not where the `unpenalised` ones alone use up the rows, which
+/// leaves nothing to estimate λ or the scale from.
+pub(crate) fn check_size(rows: usize, coefficients: usize, unpenalised: usize) -> Result<()> {
+    if coefficients > rows && unpenalised >= rows {
         return refuse(format!(
-            "the model has {coefficients} coefficients but x has only {rows} rows; \
-             lower k or drop a term"
+            "the model has {coefficients} coefficients, {unpenalised} of them unpenalised, \
+             but x has only {rows} rows; drop a term"
         ));
     }
     Ok(())
@@ -122,7 +124,7 @@ mod tests {
         check_response(3, y.view(), Some(w.view())).unwrap();
         let huge = Array1::from_elem(3, f64::MAX);
         check_response(3, huge.view(), Some(huge.view())).unwrap();
-        check_size(3, 3).unwrap();
+        check_size(3, 3, 3).unwrap();
     }
 
     #[test]
@@ -154,12 +156,18 @@ mod tests {
             (check(&y, &array![1.0, nan, 1.0]), ">= 0; got NaN at row 1"),
             (check(&y, &Array1::zeros(3)), "weights are all zero"),
             (
-                message(check_size(5, 19)),
-                "19 coefficients but x has only 5 rows",
+                message(check_size(5, 19, 5)),
+                "19 coefficients, 5 of them unpenalised, but x has only 5 rows",
             ),
         ] {
             assert!(got.contains(want), "{got:?} does not say {want:?}");
         }
+    }
+
+    #[test]
+    fn penalised_coefficients_may_outnumber_the_rows() {
+        check_size(5, 19, 4).unwrap();
+        check_size(5, 5, 5).unwrap();
     }
 
     #[test]

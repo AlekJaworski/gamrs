@@ -55,7 +55,6 @@ pub(crate) use family_impls::scat_response_scale;
 pub mod gaussian;
 #[cfg(feature = "persistence")]
 mod persistence;
-pub(crate) mod profile_shape;
 pub mod qgam;
 pub mod quantile;
 pub mod shape_constrained;
@@ -443,12 +442,17 @@ pub(crate) fn fit_identifiable(
         aliased_columns, with_zero_coefficients, with_zero_variance, without_columns,
     };
     let dropped = aliased_columns(&prep.x_design, &prep.s_list, prior_weights)?;
+    let prep = if dropped.is_empty() {
+        prep
+    } else {
+        without_columns(prep, &dropped)?
+    };
     let (n, p) = prep.x_design.dim();
-    check_size(n, p - dropped.len())?;
+    check_size(n, p, prep.mp)?;
+    let mut fitted = fit(prep)?;
     if dropped.is_empty() {
-        return fit(prep);
+        return Ok(fitted);
     }
-    let mut fitted = fit(without_columns(prep, &dropped)?)?;
     fitted.beta = with_zero_coefficients(fitted.beta.view(), &dropped);
     fitted.vcov = with_zero_variance(&fitted.vcov, &dropped);
     Ok(fitted)

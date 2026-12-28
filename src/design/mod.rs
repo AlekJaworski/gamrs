@@ -205,6 +205,18 @@ pub struct PreparedDesign {
     pub constraints: Option<ShapeConstraints>,
 }
 
+impl PreparedDesign {
+    /// This design in mgcv's total penalty space, and the basis to take its
+    /// coefficients back from. A search starts from the design as given, since
+    /// mgcv's `initial.sp` depends on the basis, and runs on this one.
+    pub(crate) fn into_penalty_space(mut self) -> Result<(PenaltyBasis, Self)> {
+        let (basis, s_list) = penalty_space(&self.s_list, &self.rank_s_list)?;
+        self.x_design = basis.design(&self.x_design);
+        self.s_list = s_list;
+        Ok((basis, self))
+    }
+}
+
 // =============================================================================
 // DesignStrategy — open trait. `Cr` / `Re` / `CrStable` / `Additive` are
 // the canonical impls.
@@ -404,53 +416,109 @@ pub fn penalty_groups(s_list: &[Array2<f64>], rank_s_list: &[usize]) -> Vec<Pena
     groups
 }
 
-/// mgcv's total penalty space (`gam.setup`'s `U1`): an orthogonal change of
-/// basis `β = Tβ̃` rotating each group's coefficients onto the eigenvectors
-/// of its total penalty, range first, and the penalties `T'S_jT` with their
-/// rows and columns on each group's null space set to exactly zero. In the
-/// original basis a penalty is zero there only to rounding, which `λS_j`
-/// scales into curvature of either sign: from λ ≈ 1e13 the penalty
-/// `λβ'Sβ` can come out negative, and later `X'WX + λS` indefinite, where
-/// mgcv's REML is flat in λ.
+/// The change of basis to mgcv's total penalty space (`gam.setup`'s `U1`):
+/// `β = Tβ̃`, `T` orthogonal, rotating each group's coefficients onto the
+/// eigenvectors of its total penalty, range first. Coefficients whose penalty
+/// has no null space keep their basis.
+pub(crate) struct PenaltyBasis {
+    /// Coefficients rotated together, and the rotation.
+    blocks: Vec<(Vec<usize>, Array2<f64>)>,
+}
+
+impl PenaltyBasis {
+    /// `XT`.
+    pub fn design(&self, x: &crate::inner::DesignMatrix) -> crate::inner::DesignMatrix {
+        x.map(|x| self.rotate_columns(x, false))
+    }
+
+    /// `T'β`.
+    pub fn enter(&self, beta: &Array1<f64>) -> Array1<f64> {
+        self.rotate(beta, true)
+    }
+
+    /// `Tβ̃`.
+    pub fn leave(&self, beta: &Array1<f64>) -> Array1<f64> {
+        self.rotate(beta, false)
+    }
+
+    /// `TVT'`: the covariance of `Tβ̃` from that of `β̃`.
+    pub fn leave_cov(&self, v: &Array2<f64>) -> Array2<f64> {
+        let vt = self.rotate_columns(v, true);
+        // Row-major, as a loaded model's is: `predict_ci` sums in memory order.
+        self.rotate_columns(&vt.t().as_standard_layout().into_owned(), true)
+    }
+
+    fn rotate(&self, beta: &Array1<f64>, inverse: bool) -> Array1<f64> {
+        let mut out = beta.clone();
+        for (coefs, v) in &self.blocks {
+            let b = beta.select(Axis(0), coefs);
+            let r = if inverse { v.t().dot(&b) } else { v.dot(&b) };
+            for (&c, r) in coefs.iter().zip(r) {
+                out[c] = r;
+            }
+        }
+        out
+    }
+
+    /// `MT`, or `MT'` when `inverse`.
+    fn rotate_columns(&self, m: &Array2<f64>, inverse: bool) -> Array2<f64> {
+        let mut out = m.clone();
+        for (coefs, v) in &self.blocks {
+            let b = m.select(Axis(1), coefs);
+            let r = if inverse { b.dot(&v.t()) } else { b.dot(v) };
+            for (&c, r) in coefs.iter().zip(r.columns()) {
+                out.column_mut(c).assign(&r);
+            }
+        }
+        out
+    }
+}
+
+/// [`PenaltyBasis`] and the penalties `T'S_jT` in it, with their rows and
+/// columns on each group's null space set to exactly zero. In the original
+/// basis a penalty is zero there only to rounding, which `λS_j` scales into
+/// curvature of either sign: from λ ≈ 1e12 the penalty `λβ'Sβ` can come out
+/// negative, and later `X'WX + λS` indefinite, where mgcv's REML is flat in λ.
 pub(crate) fn penalty_space(
-    p: usize,
     s_list: &[Array2<f64>],
     rank_s_list: &[usize],
-) -> Result<(Array2<f64>, Vec<Array2<f64>>)> {
-    let mut t = Array2::<f64>::eye(p);
-    let mut null = Vec::new();
+) -> Result<(PenaltyBasis, Vec<Array2<f64>>)> {
+    let mut blocks = Vec::new();
+    let mut s_tilde = s_list.to_vec();
     for g in penalty_groups(s_list, rank_s_list) {
         let k = g.coefs.len();
+        if g.rank == k {
+            continue;
+        }
+        let local = |j: usize| {
+            s_list[j]
+                .select(Axis(0), &g.coefs)
+                .select(Axis(1), &g.coefs)
+        };
         let mut total = Array2::<f64>::zeros((k, k));
         for &j in &g.penalties {
-            let block = s_list[j]
-                .select(Axis(0), &g.coefs)
-                .select(Axis(1), &g.coefs);
+            let block = local(j);
             let norm = block.iter().map(|v| v * v).sum::<f64>().sqrt();
             total.scaled_add(1.0 / norm, &block);
         }
         // Ascending eigenpairs: the range is the last `rank` of them.
         let (_, vecs) = crate::score::fast_reml::r_eigen(total)?;
-        for (out, &c) in g.coefs.iter().enumerate() {
+        let v = vecs.slice(s![.., ..;-1]).to_owned();
+        for &j in &g.penalties {
+            let st = v.t().dot(&local(j)).dot(&v);
             for (r, &row) in g.coefs.iter().enumerate() {
-                t[[row, c]] = vecs[[r, k - 1 - out]];
+                for (c, &col) in g.coefs.iter().enumerate() {
+                    s_tilde[j][[row, col]] = if r.max(c) < g.rank {
+                        (st[[r, c]] + st[[c, r]]) * 0.5
+                    } else {
+                        0.0
+                    };
+                }
             }
         }
-        null.extend_from_slice(&g.coefs[g.rank..]);
+        blocks.push((g.coefs, v));
     }
-    let s_tilde = s_list
-        .iter()
-        .map(|s| {
-            let st = t.t().dot(s).dot(&t);
-            let mut st = (&st + &st.t()) * 0.5;
-            for &c in &null {
-                st.row_mut(c).fill(0.0);
-                st.column_mut(c).fill(0.0);
-            }
-            st
-        })
-        .collect();
-    Ok((t, s_tilde))
+    Ok((PenaltyBasis { blocks }, s_tilde))
 }
 
 /// One entry per penalised term: its penalties' indices and its columns, from
