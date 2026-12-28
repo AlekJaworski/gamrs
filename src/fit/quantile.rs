@@ -188,25 +188,49 @@ pub(crate) struct ElfStart {
     pub beta: Array1<f64>,
 }
 
+/// mgcv's total penalty space, which `gam.fit4` fits in: the design and the
+/// penalties there, the same for every σ and λ.
+pub(crate) struct ElfSpace {
+    basis: PenaltyBasis,
+    s_list: Vec<Array2<f64>>,
+    x_design: crate::inner::DesignMatrix,
+}
+
+impl ElfSpace {
+    pub fn new(prep: &PreparedDesign) -> Result<Self> {
+        let (basis, s_list) = penalty_space(&prep.s_list, &prep.rank_s_list)?;
+        let x_design = basis.design(&prep.x_design.with_fast_products());
+        Ok(Self {
+            basis,
+            s_list,
+            x_design,
+        })
+    }
+}
+
 pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
     prep: &PreparedDesign,
+    space: &ElfSpace,
     y: ArrayView1<f64>,
     prior_weights: Option<ArrayView1<f64>>,
     loss: ElfLoss,
     start: ElfStart,
     outer_solver: &O,
 ) -> Result<ElfReml<S>> {
-    // Fitted in mgcv's total penalty space, as `gam.fit4` fits.
-    let (basis, s_list) = penalty_space(&prep.s_list, &prep.rank_s_list)?;
+    let ElfSpace {
+        basis,
+        s_list,
+        x_design,
+    } = space;
     let inner = ArmijoElfInner::<S> {
-        x_design: basis.design(&prep.x_design.with_fast_products()),
+        x_design: x_design.clone(),
         y: y.to_owned(),
         prior_weights: prior_weights.map(|w| w.to_owned()),
         s_list: s_list.clone(),
         family: elf_identity(loss.tau, loss.sigma, loss.lambda),
         opts: ArmijoElfOpts::default(),
         beta_init: Some(basis.enter(&start.beta)),
-        last_beta: Default::default(),
+        last_end: Default::default(),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, ArmijoElfInner<S>, FixedAtOneProfile, S>::with_inner(
@@ -214,7 +238,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
         loss,
         FixedAtOneProfile,
         y.to_owned(),
-        s_list,
+        s_list.clone(),
         prep.rank_s_list.clone(),
         prep.mp,
         prep.log_pseudo_det_s_list.clone(),
@@ -234,7 +258,7 @@ pub(crate) fn elf_reml<S: LinearSolver, O: OuterSolver>(
         outer,
         fit,
         stats: score.stats.snapshot(),
-        basis,
+        basis: basis.clone(),
     })
 }
 
@@ -292,7 +316,16 @@ pub(crate) fn fit_quantile_from_prep<S: LinearSolver>(
     };
     crate::outer::reject_unsupported_algorithm("quantile (ELF)")?;
     let outer = NewtonWithHalving::new(crate::outer::resolve_tuning(&loss).to_newton_opts());
-    let reml = elf_reml::<S, _>(&prep, y_std.view(), prior_weights, loss, start, &outer)?;
+    let space = ElfSpace::new(&prep)?;
+    let reml = elf_reml::<S, _>(
+        &prep,
+        &space,
+        y_std.view(),
+        prior_weights,
+        loss,
+        start,
+        &outer,
+    )?;
     Ok(elf_fitted_gam(prep, x.nrows(), reml, sigma, y_scale))
 }
 

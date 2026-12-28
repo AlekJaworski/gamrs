@@ -89,7 +89,6 @@ fn _gamrs_native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(distributional::fit_gaulss, m)?)?;
     m.add_function(wrap_pyfunction!(distributional::fit_quantile_qgam, m)?)?;
     m.add_function(wrap_pyfunction!(distributional::shash_mle, m)?)?;
-    m.add_function(wrap_pyfunction!(distributional::qgam_err_param, m)?)?;
     m.add_function(wrap_pyfunction!(distributional::fit_shash, m)?)?;
     m.add_function(wrap_pyfunction!(residuals::deviance_residuals, m)?)?;
     m.add_function(wrap_pyfunction!(runtime::set_outer_tuning_override, m)?)?;

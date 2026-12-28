@@ -25,8 +25,8 @@ use super::re::RePredictor;
 use super::sc::{ConstraintBlock, ScPredictor, Shape, ShapeConstraints, TermConstraints};
 use super::tensor::TensorTermFit;
 use super::{
-    prepend_intercept, prepend_zero_column, rank_and_log_pseudo_det, Centring, DesignStrategy,
-    Predictor, PreparedDesign,
+    prepend_zero_column, rank_and_log_pseudo_det, Centring, DesignStrategy, Predictor,
+    PreparedDesign,
 };
 
 /// Kind of marginal basis used inside a tensor product. Closed-set —
@@ -607,9 +607,3 @@ fn embed_constraints(
         blocks,
     })
 }
-
-// Silence the unused-import warning on `prepend_intercept`; the
-// `Additive` design assembles its own intercept column inline (the
-// per-term sub-Predictors prepend one each, which we then strip).
-#[allow(dead_code)]
-const _PREPEND_INTERCEPT_USED: fn(ArrayView2<f64>) -> Array2<f64> = prepend_intercept;

@@ -64,7 +64,7 @@ jobs:
         run: |
           python -m venv .venv
           source .venv/bin/activate
-          # scipy is an optional gamrs dep (quantile fast_oos SHASH σ path);
+          # scipy is an optional gamrs dep (quantile CV and SHASH location-scale);
           # install it on CI (Linux has wheels) so those parity tests run
           # instead of erroring at collection / raising ImportError.
           python -m pip install --upgrade pip maturin numpy pandas pytest scipy

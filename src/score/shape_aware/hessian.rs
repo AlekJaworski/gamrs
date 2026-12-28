@@ -44,7 +44,7 @@ where
         };
 
         // **Tier 1a cache**: compute Level-1 derivatives ONCE here and
-        // share between the gradient assembly (`eval_grad_with_fit_cached`)
+        // share between the gradient assembly (`eval_grad_with_fit`)
         // and the Hessian dispatch (both consumers need it at the same
         // θ; this eliminates the second `family.loss.level1_shape_derivatives`
         // call that was costing ~50-100 μs per outer iter on scat).
@@ -62,7 +62,7 @@ where
 
         let (g_center, ctx) = {
             let _t = crate::profile::scoped("eval_grad_with_fit");
-            self.eval_grad_with_fit_cached(
+            self.eval_grad_with_fit(
                 theta,
                 &fit,
                 &family,

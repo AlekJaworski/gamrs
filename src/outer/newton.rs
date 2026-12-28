@@ -36,14 +36,7 @@ impl OuterSolver for NewtonWithHalving {
         // panicked. Caught by `tests/python/test_smoke.py`'s all-parametric
         // Bernoulli case, which the Rust suite does not cover.
         if theta.is_empty() {
-            return Ok(OuterFit {
-                theta,
-                value: v,
-                grad_norm: 0.0,
-                iterations: 0,
-                converged: true,
-                stop: StopReason::Converged,
-            });
+            return Ok(OuterFit::nothing_to_search(theta, v));
         }
 
         let propose = |theta: &Array1<f64>, g: &Array1<f64>, h: &Array2<f64>, dim_tol: f64| {

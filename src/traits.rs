@@ -383,6 +383,19 @@ pub struct OuterFit {
 }
 
 impl OuterFit {
+    /// The fit where θ is empty, as an all-parametric design leaves it: no
+    /// step to take, at the score `value`.
+    pub(crate) fn nothing_to_search(theta: Array1<f64>, value: f64) -> Self {
+        Self {
+            theta,
+            value,
+            grad_norm: 0.0,
+            iterations: 0,
+            converged: true,
+            stop: StopReason::Converged,
+        }
+    }
+
     pub fn outer_stop(&self) -> OuterStop {
         OuterStop {
             reason: self.stop,

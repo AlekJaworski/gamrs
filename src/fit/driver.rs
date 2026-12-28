@@ -12,7 +12,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use crate::design::PreparedDesign;
 use crate::error::Result;
 use crate::family::Family;
-use crate::inner::{CholeskySolver, GaussianInnerFit, LinearSolver, PirlsInner, PirlsOpts};
+use crate::inner::{GaussianInnerFit, LinearSolver, PirlsInner, PirlsOpts};
 use crate::outer::NewtonWithHalving;
 use crate::score::penalty_det::PenaltyLogDet;
 use crate::score::{EnvelopeScore, Profile, ShapeAwareEnvelopeScore, ShapeInnerBuilder};
@@ -387,39 +387,6 @@ where
     } else {
         phi
     }
-}
-
-/// Default-Cholesky-backend shorthand for `fit_pirls_envelope`. 99% of
-/// callers go through this; the explicit-S version exists for the
-/// `gamrs::fit::<_, _, _, LuSolver>(...)` opt-in.
-#[allow(dead_code)]
-pub(crate) fn fit_pirls_envelope_cholesky<L, K, V, M, P>(
-    prep: PreparedDesign,
-    x: ArrayView2<f64>,
-    y: ArrayView1<f64>,
-    prior_weights: Option<ArrayView1<f64>>,
-    family: Family<L, K, V>,
-    loss_marker: M,
-    profile: P,
-    link_kind: LinkKind,
-) -> Result<FittedGam>
-where
-    L: Loss + Clone,
-    K: Link + Clone,
-    V: VarianceFn + Clone,
-    M: Loss,
-    P: Profile<M>,
-{
-    fit_pirls_envelope::<L, K, V, M, P, CholeskySolver>(
-        prep,
-        x,
-        y,
-        prior_weights,
-        family,
-        loss_marker,
-        profile,
-        link_kind,
-    )
 }
 
 /// Outer-Newton + shape-aware final fit + EDF for `ShapeAwareEnvelopeScore`.

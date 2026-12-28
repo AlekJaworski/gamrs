@@ -18,6 +18,7 @@ use crate::error::{GamrsError, Result};
 use crate::family::{ElfLoss, ElfVariance, Family, IdentityLink};
 use crate::traits::InnerSolver;
 
+use super::split::SplitDesign;
 use super::{
     add_penalty, chol_back_solve, chol_forward_solve, cholesky_with_safety_ridge, CholeskySolver,
     GaussianInnerFit, LinearSolver,
@@ -62,8 +63,20 @@ pub struct ArmijoElfInner<S: LinearSolver = CholeskySolver> {
     pub beta_init: Option<Array1<f64>>,
     /// Where the last converged fit ended: the next one starts there, as
     /// mgcv's outer iteration passes `start` on.
-    pub last_beta: std::cell::RefCell<Option<Array1<f64>>>,
+    pub last_end: std::cell::RefCell<Option<ElfPoint>>,
     pub _solver: PhantomData<S>,
+}
+
+/// A β and what a pass over the rows gives there. None of it depends on the
+/// penalty, so it carries over from one ρ to the next.
+#[derive(Clone)]
+pub struct ElfPoint {
+    beta: Array1<f64>,
+    eta: Array1<f64>,
+    /// `sigmoid((y − η)/λ)`, which every row weight is a function of.
+    sigmoid: Array1<f64>,
+    /// Infinite where a row's is not finite.
+    deviance: f64,
 }
 
 #[derive(Clone)]
@@ -143,11 +156,9 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
         s_blocks: &[crate::design::PenaltyBlock],
     ) -> Option<Array2<f64>> {
         let a1 = fit.dw_deta.clone()?;
-        let ElfLoss { tau, sigma, lambda } = self.family.loss;
+        let loss = &self.family.loss;
         let a2 = Array1::from_shape_fn(self.y.len(), |i| {
-            let s = crate::family::elf_parts(self.y[i], fit.eta[i], tau, sigma, lambda).sigmoid;
-            let u = s * (1.0 - s);
-            self.prior_weight(i) * u * (1.0 - 6.0 * u) / (lambda.powi(3) * sigma)
+            loss.d2w_deta2(self.y[i], fit.eta[i], self.prior_weight(i))
         });
         let xs = self.x_design.split();
         let a_inv = fit.a_inv_ref().clone();
@@ -179,7 +190,7 @@ impl<S: LinearSolver> InnerSolver for ArmijoElfInner<S> {
     }
 }
 
-/// `β + (A + μI)⁻¹·grad` at the `μ` on a grid of tens where the objective is
+/// The point `β + (A + μI)⁻¹·grad` at the `μ` on a grid of tens where the objective is
 /// lowest, and the objective there, if that is below `obj`. The objective is convex, so where the
 /// iteration ends does not depend on the damping.
 fn damped_step(
@@ -187,8 +198,8 @@ fn damped_step(
     grad: &Array1<f64>,
     beta: &Array1<f64>,
     obj: f64,
-    objective: impl Fn(&Array1<f64>) -> f64,
-) -> Option<(Array1<f64>, f64)> {
+    evaluate: impl Fn(Array1<f64>) -> (ElfPoint, f64),
+) -> Option<(ElfPoint, f64)> {
     let top = a.diag().iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     let trials = (-14..=4).filter_map(|e| {
         let mut damped = a.clone();
@@ -196,10 +207,24 @@ fn damped_step(
         let chol = damped.cholesky(ndarray_linalg::UPLO::Lower).ok()?;
         let z = chol_forward_solve(&chol, grad.view());
         let trial = beta + &chol_back_solve(&chol, z.view());
-        let value = objective(&trial);
+        let (trial, value) = evaluate(trial);
         (value < obj).then_some((trial, value))
     });
     trials.min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+impl ElfPoint {
+    /// Penalised ELF deviance, the Armijo objective.
+    fn objective(&self, s_total: &Array2<f64>) -> f64 {
+        let sb = s_total.dot(&self.beta);
+        let pen: f64 = self
+            .beta
+            .iter()
+            .zip(sb.iter())
+            .map(|(&bi, &sbi)| bi * sbi)
+            .sum();
+        self.deviance + pen
+    }
 }
 
 impl<S: LinearSolver> ArmijoElfInner<S> {
@@ -207,176 +232,188 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
         self.prior_weights.as_ref().map_or(1.0, |w| w[i])
     }
 
-    fn armijo_loop(&self, s_total: Array2<f64>) -> Result<GaussianInnerFit<S>> {
-        // s_total absorbs `Σ_j λ_j S_j`; keep `lambda_pen = 1` to match
-        // the single-smooth algebra below verbatim.
-        let lambda_pen = 1.0_f64;
-        let xs = self.x_design.split();
-        let n = self.x_design.nrows();
-        let p = self.x_design.ncols();
-        let tau = self.family.loss.tau;
-        let sigma = self.family.loss.sigma;
-        let lambda_elf = self.family.loss.lambda;
+    /// The one pass over the rows at `beta`.
+    fn point(&self, xs: &SplitDesign, beta: Array1<f64>) -> ElfPoint {
+        let eta = xs.dot_vec(beta.view());
+        let mut sigmoid = Array1::<f64>::zeros(eta.len());
+        let mut deviance = 0.0_f64;
+        for i in 0..eta.len() {
+            let (s, d) = (self.family.loss).sigmoid_and_deviance(self.y[i], eta[i]);
+            sigmoid[i] = s;
+            deviance += self.prior_weight(i) * d;
+        }
+        if !deviance.is_finite() {
+            deviance = f64::INFINITY;
+        }
+        ElfPoint {
+            beta,
+            eta,
+            sigmoid,
+            deviance,
+        }
+    }
 
+    /// One Newton step from `at`, halved until the objective does not
+    /// increase, and the objective there. `None` where no step lowers it.
+    fn step(
+        &self,
+        xs: &SplitDesign,
+        s_total: &Array2<f64>,
+        at: &ElfPoint,
+        obj_cur: f64,
+    ) -> Result<Option<(ElfPoint, f64)>> {
+        let n = self.y.len();
+        let beta = &at.beta;
+        // Saturation-safe (qgam elf.R:159-162): w_i goes to 0 at saturation, so
+        // the step is solved from the gradient g, never from z = η + g/w.
+        let mut w = Array1::<f64>::zeros(n);
+        let mut g = Array1::<f64>::zeros(n);
+        for i in 0..n {
+            (w[i], g[i]) = (self.family.loss).newton_row(at.sigmoid[i], self.prior_weight(i));
+        }
+        let mut a = xs.xtwx(w.view());
+        add_penalty(&mut a, s_total, 1.0);
+
+        // Newton direction on the penalised objective: A·Δ = X'g − Sβ.
+        // Solving for β itself as A·β = X'(Wη + g) is the same step, but a
+        // safety ridge r then becomes an extra penalty r·|β|² at the fixed
+        // point. The ridge is only a fallback for a failed factorisation:
+        // ridged steps converge linearly along A's weakest directions.
+        let grad = xs.t_dot_vec(g.view()) - s_total.dot(beta);
+        let chol = match a.cholesky(ndarray_linalg::UPLO::Lower) {
+            Ok(c) => c,
+            Err(_) => cholesky_with_safety_ridge(a.clone(), "ELF")?,
+        };
+        let z = chol_forward_solve(&chol, grad.view());
+        let direction = chol_back_solve(&chol, z.view());
+
+        let evaluate = |b: Array1<f64>| {
+            let p = self.point(xs, b);
+            let obj = p.objective(s_total);
+            (p, obj)
+        };
+        // `1e-10` of slack on "does not increase", as in v0.x.
+        let mut alpha = 1.0_f64;
+        let mut accepted = None;
+        for _ in 0..self.opts.max_halvings {
+            let (trial, obj) = evaluate(Array1::from_shape_fn(beta.len(), |j| {
+                beta[j] + alpha * direction[j]
+            }));
+            if obj.is_finite() && obj <= obj_cur + 1.0e-10 {
+                accepted = Some((trial, obj));
+                break;
+            }
+            alpha *= 0.5;
+        }
+        // At the minimum, rounding refuses every step. Short of it, a row
+        // whose weight has gone to 0 leaves `A` near singular along a
+        // coefficient only that row informs: the Newton step is too long
+        // for any halving, or crawls.
+        let short_of_minimum = grad.dot(&direction) > 1e-7 * (1.0 + obj_cur.abs());
+        if short_of_minimum && (accepted.is_none() || alpha < 0.125) {
+            let best = accepted.as_ref().map_or(obj_cur, |(_, obj)| *obj);
+            let damped = damped_step(&a, &grad, beta, best, evaluate);
+            accepted = damped.or(accepted);
+        }
+        Ok(accepted)
+    }
+
+    fn armijo_loop(&self, s_total: Array2<f64>) -> Result<GaussianInnerFit<S>> {
+        let ElfLoss { tau, sigma, lambda } = self.family.loss;
         if !(tau > 0.0 && tau < 1.0) {
             return Err(GamrsError::InvalidParameter(format!(
                 "ELF τ must be in (0, 1); got {tau}"
             )));
         }
-        if sigma <= 0.0 || lambda_elf <= 0.0 {
+        if sigma <= 0.0 || lambda <= 0.0 {
             return Err(GamrsError::InvalidParameter(format!(
-                "ELF σ and λ must be > 0; got σ={sigma} λ={lambda_elf}"
+                "ELF σ and λ must be > 0; got σ={sigma} λ={lambda}"
             )));
         }
 
         // β init: warm-start if provided, else zero. The fit_quantile_cr
         // driver always supplies a Gaussian-warm-start β; this branch
         // is only for direct trait-stack callers (smoke tests).
-        let last = self.last_beta.borrow().clone();
-        let mut beta = last
-            .or_else(|| self.beta_init.clone())
-            .unwrap_or_else(|| Array1::zeros(p));
-
-        // Penalised ELF deviance — the Armijo objective.
-        let elf_pen_deviance = |b: &Array1<f64>| -> f64 {
-            let eta_t = xs.dot_vec(b.view());
-            let mut total = 0.0_f64;
-            for i in 0..n {
-                let d =
-                    crate::family::elf_parts(self.y[i], eta_t[i], tau, sigma, lambda_elf).deviance;
-                if !d.is_finite() {
-                    return f64::INFINITY;
-                }
-                total += self.prior_weight(i) * d;
-            }
-            let sb = s_total.dot(b);
-            let pen: f64 = b.iter().zip(sb.iter()).map(|(&bi, &sbi)| bi * sbi).sum();
-            total + lambda_pen * pen
-        };
-
-        let mut obj_cur = elf_pen_deviance(&beta);
+        let xs = self.x_design.split();
+        let last = self.last_end.borrow().clone();
+        let mut at = last.unwrap_or_else(|| {
+            let beta = self.beta_init.clone();
+            self.point(
+                &xs,
+                beta.unwrap_or_else(|| Array1::zeros(self.x_design.ncols())),
+            )
+        });
+        let mut obj_cur = at.objective(&s_total);
         let mut converged = false;
         let mut iter = 0usize;
-
-        for outer_iter in 0..self.opts.max_iters {
-            iter = outer_iter + 1;
-            let eta: Array1<f64> = xs.dot_vec(beta.view());
-
-            // Per-obs working pieces. Saturation-safe (qgam elf.R:159-162):
-            //   w_i goes to 0 at saturation; we use the working-gradient
-            //   form X'(Wη + g) instead of X'Wz to dodge the divide.
-            let mut w = Array1::<f64>::zeros(n);
-            let mut g = Array1::<f64>::zeros(n);
-            for i in 0..n {
-                let s_i =
-                    crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf).sigmoid;
-                // w_i = wt_i·s_i(1-s_i) / (σ λ),  g_i = wt_i·(s_i - (1-τ)) / σ
-                let wt = self.prior_weight(i);
-                w[i] = wt * s_i * (1.0 - s_i) / (sigma * lambda_elf);
-                g[i] = wt * (s_i - (1.0 - tau)) / sigma;
-            }
-
-            // X'WX + λ_pen S + ridge.
-            let mut a = xs.xtwx(w.view());
-            add_penalty(&mut a, &s_total, lambda_pen);
-
-            // Newton direction on the penalised objective: A·Δ = X'g − Sβ.
-            // Solving for β itself as A·β = X'(Wη + g) is the same step, but a
-            // safety ridge r then becomes an extra penalty r·|β|² at the fixed
-            // point. The ridge is only a fallback for a failed factorisation:
-            // ridged steps converge linearly along A's weakest directions.
-            let grad = xs.t_dot_vec(g.view()) - s_total.dot(&beta) * lambda_pen;
-            let chol_trial = match a.cholesky(ndarray_linalg::UPLO::Lower) {
-                Ok(c) => c,
-                Err(_) => cholesky_with_safety_ridge(a.clone(), "ELF")?,
-            };
-            let z = chol_forward_solve(&chol_trial, grad.view());
-            let direction = chol_back_solve(&chol_trial, z.view());
-
-            // Armijo backtracking on the penalised ELF objective. Direction
-            // is the full Newton step; α starts at 1, halves until the
-            // objective does not increase (per v0.x's `1e-10` slack).
-            let mut alpha = 1.0_f64;
-            let mut accepted = false;
-            let mut beta_new = beta.clone();
-            let mut obj_new = obj_cur;
-            for _ in 0..self.opts.max_halvings {
-                for j in 0..p {
-                    beta_new[j] = beta[j] + alpha * direction[j];
-                }
-                obj_new = elf_pen_deviance(&beta_new);
-                if obj_new.is_finite() && obj_new <= obj_cur + 1.0e-10 {
-                    accepted = true;
-                    break;
-                }
-                alpha *= 0.5;
-            }
-            // At the minimum, rounding refuses every step. Short of it, a row
-            // whose weight has gone to 0 leaves `A` near singular along a
-            // coefficient only that row informs: the Newton step is too long
-            // for any halving, or crawls.
-            let short_of_minimum = grad.dot(&direction) > 1e-7 * (1.0 + obj_cur.abs());
-            if short_of_minimum && (!accepted || alpha < 0.125) {
-                let best = if accepted { obj_new } else { obj_cur };
-                if let Some((b, obj)) = damped_step(&a, &grad, &beta, best, elf_pen_deviance) {
-                    (beta_new, obj_new) = (b, obj);
-                    accepted = true;
-                }
-            }
-            if !accepted {
+        while iter < self.opts.max_iters && !converged {
+            iter += 1;
+            let Some((new, obj_new)) = self.step(&xs, &s_total, &at, obj_cur)? else {
                 converged = true;
                 break;
-            }
-
-            let max_change = beta_new
+            };
+            let max_change = new
+                .beta
                 .iter()
-                .zip(beta.iter())
+                .zip(at.beta.iter())
                 .map(|(b, b_old)| (b - b_old).abs())
                 .fold(0.0_f64, f64::max);
-            beta = beta_new;
+            at = new;
             obj_cur = obj_new;
-
-            if max_change < self.opts.tol {
-                converged = true;
-                break;
-            }
+            converged = max_change < self.opts.tol;
         }
-
         if converged {
-            self.last_beta.replace(Some(beta.clone()));
+            self.last_end.replace(Some(at.clone()));
         }
+        self.fit_at(&xs, &s_total, at, iter, converged)
+    }
 
-        // Final quantities. ELF identity-link: μ = η; the fitted "deviance"
-        // is the ELF sum (gives a sensible score-formula input even though
-        // there's no Gaussian-style RSS here).
-        let eta: Array1<f64> = xs.dot_vec(beta.view());
+    /// The fit's outputs at the β̂ the loop ended on.
+    fn fit_at(
+        &self,
+        xs: &SplitDesign,
+        s_total: &Array2<f64>,
+        at: ElfPoint,
+        iterations: usize,
+        converged: bool,
+    ) -> Result<GaussianInnerFit<S>> {
+        let n = self.x_design.nrows();
+        let p = self.x_design.ncols();
+        let ElfLoss { tau, sigma, lambda } = self.family.loss;
+        // ELF identity-link: μ = η; the fitted "deviance" is the ELF sum
+        // (gives a sensible score-formula input even though there's no
+        // Gaussian-style RSS here).
+        let ElfPoint {
+            beta,
+            eta,
+            sigmoid,
+            deviance,
+        } = at;
         let mu = eta.clone();
         let mut working_weights = Array1::<f64>::zeros(n);
         let mut working_response = Array1::<f64>::zeros(n);
-        let mut deviance = 0.0_f64;
         for i in 0..n {
-            let parts = crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf);
+            let s = sigmoid[i];
             // ELF working weight w_i = ∂²L/∂μ² / 2 (since deviance = 2L,
             // the working weight should be d²(L)/dμ² to match the
             // Fisher-info Hessian shape used in PIRLS).
             let wt = self.prior_weight(i);
-            let w_i = 0.5 * parts.d2l_dmu;
+            let w_i = 0.5 * (2.0 * (s * (1.0 - s) / lambda) / sigma);
             working_weights[i] = wt * w_i;
             // working response: η + g/w  where  g = (s - (1-τ))/σ, well-defined
             // when w > 0; the prior weight cancels in the ratio.
-            let g_i = (parts.sigmoid - (1.0 - tau)) / sigma;
+            let g_i = (s - (1.0 - tau)) / sigma;
             working_response[i] = if wt * w_i > 1e-12 {
                 eta[i] + g_i / w_i
             } else {
                 eta[i]
             };
-            deviance += wt * parts.deviance;
         }
 
         // A at the converged β, unridged as in mgcv: it is the surface the
         // score's log|A| and the covariance read. The ridge is only a fallback.
         let mut a_final = xs.xtwx(working_weights.view());
-        add_penalty(&mut a_final, &s_total, lambda_pen);
+        add_penalty(&mut a_final, s_total, 1.0);
         let a_factor = match S::factorize(a_final.clone()) {
             Ok(f) => f,
             Err(_) => {
@@ -392,12 +429,8 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             }
         };
 
-        // `W = s(1−s)/(λσ)` with `s = sigmoid((y−η)/λ)`, so
-        // `∂W/∂η = −(1−2s)·s(1−s)/(λ²σ)` (qgam's `Dmu3 / 2`).
-        let dw_deta: Array1<f64> = Array1::from_shape_fn(n, |i| {
-            let s = crate::family::elf_parts(self.y[i], eta[i], tau, sigma, lambda_elf).sigmoid;
-            -self.prior_weight(i) * (1.0 - 2.0 * s) * s * (1.0 - s)
-                / (lambda_elf * lambda_elf * sigma)
+        let dw_deta = Array1::from_shape_fn(n, |i| {
+            (self.family.loss).dw_deta(sigmoid[i], self.prior_weight(i))
         });
 
         Ok(GaussianInnerFit::<S> {
@@ -415,7 +448,7 @@ impl<S: LinearSolver> ArmijoElfInner<S> {
             rss: deviance, // ELF has no RSS; reuse the deviance.
             n,
             p,
-            iterations: iter,
+            iterations,
             converged,
             a_factor,
             log_det_h_override: None,
