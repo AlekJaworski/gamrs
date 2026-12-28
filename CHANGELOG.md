@@ -7,17 +7,26 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-28
+
 ### Fixed
 
 - **Binomial, Poisson and negative binomial `REML` searches use the exact
   Hessian.** It left out how the weights and coefficients move with the smoothing
   parameters to second order, and with θ at all, so some fits crawled: on 840
   small simulated datasets two stopped at the 200-iteration limit where mgcv took
-  about ten. Fits with one clear minimum give the same answer.
+  about ten. Fits with one clear minimum give the same answer: over the
+  comparison models no prediction moves by more than 0.023% of the largest. CPU
+  instructions fall by 5% over all of them, but a binomial or Poisson fit that
+  already took few steps costs about 10% more, 23% at worst.
 - **`stop_reason_` said "step failed" on fits that had converged**, 58 of 1,344
   simulated ones. It now applies mgcv's own gradient bar.
 - **A shape parameter at its bound no longer spoils the last steps of the
   others**, as when scaled-t errors are close to normal.
+
+### Added
+
+- `proofs/`: Lean proofs of the formulas behind that Hessian.
 
 ## [0.25.2] — 2026-12-28
 
