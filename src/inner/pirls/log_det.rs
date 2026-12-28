@@ -413,8 +413,9 @@ pub(crate) fn newton_log_det_rho_hessian(
     let ai_aj: Vec<Array2<f64>> = (0..m)
         .map(|j| {
             let dw = &tk.a1 * &tk.eta1_per_term[j];
-            // tr(A⁻¹X'|dW|X), a bound on all this product could add to the
-            // log-determinant: nothing for a λ at either end of its range.
+            // tr(A⁻¹X'|dW|X): leaving the product out changes an entry by at most
+            // this times A_k's size relative to A (`skip_bound` in proofs/).
+            // It is 0 to rounding for a λ at either end of its range.
             let reach: f64 = dw.iter().zip(&tk.lev_uw).map(|(d, h)| (d * h).abs()).sum();
             let mut a_j = if reach < 1e-10 {
                 Array2::zeros(a_inv.raw_dim())
