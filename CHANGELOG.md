@@ -7,6 +7,25 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+### Changed
+
+- **`fit_quantile(preset="fast_oos")` calibrates σ as R's qgam does**, the fit
+  `sigma="qgam"` gives, then shifts it to the target coverage as before. It used
+  the loss smoothness `co` as σ, typically several times too small, so since
+  0.15.2 its curves followed noise: on data with no trend it spent 4 to 8 degrees
+  of freedom where qgam spends 1. Predictions change. A fit takes about three
+  times the CPU instructions, and `co_` no longer equals `sigma_`. Pass `sigma=`
+  to choose σ yourself.
+- **`preset="fast_oos"` no longer needs scipy**, and no longer switches to another
+  σ rule, without saying so, when scipy is missing.
+- **`sigma="qgam"` takes every `design`**, and treats columns as `Gam` does: constant
+  ones are dropped, two-valued ones become linear.
+
+### Fixed
+
+- **`sigma="qgam"` panicked on a model with no smooth term**, and failed on a `y`
+  the model fits exactly.
+
 ## [0.26.0] — 2026-12-28
 
 ### Fixed

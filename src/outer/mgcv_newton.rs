@@ -104,6 +104,10 @@ impl MgcvNewton {
 
 impl OuterSolver for MgcvNewton {
     fn minimize<S: ScoreDerivatives>(&self, score: &S, theta0: Array1<f64>) -> Result<OuterFit> {
+        if theta0.is_empty() {
+            let value = score.value(&theta0)?;
+            return Ok(OuterFit::nothing_to_search(theta0, value));
+        }
         let ct = self.conv_tol;
         let mut at = Self::full(score, theta0)?;
         let mut old_score = at.score;

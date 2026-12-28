@@ -7,7 +7,7 @@ Every snippet runs against the public `gamrs` Python API.
 
 ```bash
 pip install gamrs            # base wheel
-pip install gamrs[quantile]  # + scipy, for SHASH-calibrated quantile fits
+pip install gamrs[quantile]  # + scipy, for quantile fits with σ chosen by CV
 ```
 
 The base wheel is enough for everything in this doc except the
@@ -261,8 +261,8 @@ print(g_95.tune_info_)    # loss curve
 mu_95 = g_95.predict(X)
 ```
 
-For τ in the extreme tail (≳0.95), the `"fast_oos"` preset uses a SHASH
-err-param heuristic (one fit instead of CV) — needs the `quantile` extra:
+The `"fast_oos"` preset calibrates σ as R's qgam does instead of by CV, then
+shifts the curve to the target coverage. It is much faster and needs no scipy:
 
 ```python
 g = fit_quantile(X, y, tau=0.99, preset="fast_oos")

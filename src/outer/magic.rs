@@ -38,6 +38,10 @@ impl Default for Magic {
 
 impl OuterSolver for Magic {
     fn minimize<S: ScoreDerivatives>(&self, score: &S, theta0: Array1<f64>) -> Result<OuterFit> {
+        if theta0.is_empty() {
+            let value = score.value(&theta0)?;
+            return Ok(OuterFit::nothing_to_search(theta0, value));
+        }
         let mut sp = theta0;
         // Iteration 1 takes no step; it only computes the derivatives.
         let mut min_score = score.value(&sp)?;

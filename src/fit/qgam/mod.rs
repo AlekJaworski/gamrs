@@ -146,6 +146,13 @@ pub struct QgamOpts {
 /// qgam's largest `err`: past it qgam gives up.
 const ERR_MAX: f64 = 0.2;
 
+/// A pilot whose residual sd is below this fraction of `y`'s size fits `y`
+/// exactly: what is left is rounding error, which has no spread to calibrate
+/// to, and every quantile is the pilot's curve. qgam stops with an error.
+const EXACT_FIT: f64 = 1e-10;
+/// The loss smoothness `err` of an exact fit.
+const EXACT_FIT_ERR: f64 = 0.05;
+
 /// Fit the `tau` quantile with σ calibrated as qgam 2.0.0's `tuneLearnFast`
 /// does, with `qgam()`'s defaults.
 pub fn fit_quantile_qgam<D: DesignStrategy>(
@@ -204,7 +211,10 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
     let y_scale = units.y_scale(y, prior_weights);
     let pilot = pilot::fit_pilot(pilot, design, &prep, x, y, prior_weights, y_scale)?;
     let n = y.len();
-    let var_hat = pilot.scale;
+    let y_size = y.iter().fold(y_scale, |m, v| m.max(v.abs()));
+    let sd_floor = EXACT_FIT * y_size;
+    let exact = pilot.scale.sqrt() <= sd_floor;
+    let var_hat = pilot.scale.max(sd_floor * sd_floor);
     let mu_pilot = prep.x_design.dot(&pilot.beta);
     let r: Array1<f64> = (&y - &mu_pilot) / var_hat.sqrt();
     // 2.0.0 counts the intercept among the parametric degrees of freedom.
@@ -213,7 +223,11 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
         QgamVersion::V1_3_4 => 1.0,
     };
     let d = parametric_df(&prep) - intercept + pilot.edf_per_term.sum();
-    let mut err = err::err_param(r.view(), d, tau)?;
+    let mut err = if exact {
+        EXACT_FIT_ERR
+    } else {
+        err::err_param(r.view(), d, tau)?
+    };
 
     // On y / y_scale log σ is lower by ln y_scale.
     let ln_scale = y_scale.ln();
@@ -221,10 +235,12 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
     // pilot's residuals (1.3.4, R's default `quantile`).
     let mut beta0 = &pilot.beta / y_scale;
     beta0[0] += match version {
+        _ if exact => 0.0,
         QgamVersion::V2_0_0 => var_hat.sqrt() * qnorm(tau),
         QgamVersion::V1_3_4 => quantile_type7(&y - &mu_pilot, tau),
     } / y_scale;
     let log_sigma0 = (var_hat / 8.0).sqrt().ln();
+    let fixed = fixed.or(exact.then_some(log_sigma0));
 
     loop {
         let co =

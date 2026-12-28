@@ -95,7 +95,7 @@ def fit_quantile_rule(given: frozenset, a: Mapping[str, Any]) -> Iterator[tuple[
     elif sigma is not None:
         yield CV_KNOBS, "sigma= fixes σ, so there is no CV search"
     elif preset == "fast_oos":
-        yield CV_KNOBS, "preset='fast_oos' sets σ from a SHASH fit, with no CV search"
+        yield CV_KNOBS, "preset='fast_oos' calibrates σ as qgam does, with no CV search"
     if preset is not None and a["coverage_calibrate"] is False:
         yield ("coverage_calibrate",), f"preset={preset!r} turns coverage calibration on"
     if a["terms"] is not None:

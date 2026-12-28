@@ -226,6 +226,8 @@ class Gam(GamTerms, GamAutoK, GamPrediction, GamAttributes, GamPersistence):
                 raise ValueError(f"tau must be in (0, 1); got tau={tau}")
             self._elf_tau = float(tau)
         self._elf_sigma: Optional[float] = None
+        # The native `fit_quantile_qgam` options where σ is calibrated instead.
+        self._elf_qgam: Optional[dict[str, str]] = None
         if family == "ocat" and self.r is None:
             raise ValueError(
                 "family='ocat' requires r=K (number of ordered categories, K >= 3)"
@@ -594,6 +596,17 @@ class Gam(GamTerms, GamAutoK, GamPrediction, GamAttributes, GamPersistence):
             if not isinstance(t, ParametricTerm)
         ]
         self._k_used = _term_ks(term_objs)
+        qgam = getattr(self, "_elf_qgam", None)
+        if qgam is not None:
+            self._fitted, self.qgam_calibration_ = _gamrs_native.fit_quantile_qgam(
+                x_2d,
+                y_arr,
+                [_term_to_tuple(t) for t in term_objs],
+                self._elf_tau,
+                weights=self.sample_weight,
+                **qgam,
+            )
+            return
         if self.method == BAM:
             self._fitted = _gamrs_native.fit_additive(
                 self._gamrs_family,

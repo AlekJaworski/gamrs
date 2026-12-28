@@ -26,17 +26,14 @@ dependencies = [
     "numpy>=1.20.0",
 ]
 
-# scipy unlocks the SHASH err-param σ for `fit_quantile(preset="fast_oos")`
-# (tighter τ≈0.99 OOS pinball) and is required by the `quality_oos` CV path
-# (`tune_quantile_sigma`). `_shash.py` is lazy-imported with a graceful
-# fallback (elf_sigma=0 heuristic — the 0.4.0 behaviour), so the base wheel
-# works without it. Optional so the base wheel keeps building on Python
-# versions / platforms where scipy has no wheel yet (e.g. cp314).
 [project.urls]
 Repository = "https://github.com/AlekJaworski/gamrs"
 Changelog = "https://github.com/AlekJaworski/gamrs/blob/master/CHANGELOG.md"
 Issues = "https://github.com/AlekJaworski/gamrs/issues"
 
+# scipy: the CV search for σ (`fit_quantile` with neither `sigma=` nor
+# `preset="fast_oos"`) and `fit_quantile_lss(shape="shash")`. Both raise
+# without it. Optional, as some platforms have no scipy wheel.
 [project.optional-dependencies]
 quantile = ["scipy>=1.7"]
 

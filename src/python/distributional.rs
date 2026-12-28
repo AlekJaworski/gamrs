@@ -54,13 +54,6 @@ pub(super) fn shash_mle(r: PyReadonlyArray1<'_, f64>) -> PyResult<Vec<f64>> {
         .map_err(map_err)
 }
 
-/// qgam's `.getErrParam` for quantile `tau`, from standardised pilot
-/// residuals `r` and the pilot's degrees of freedom `d`.
-#[pyfunction]
-pub(super) fn qgam_err_param(r: PyReadonlyArray1<'_, f64>, d: f64, tau: f64) -> PyResult<f64> {
-    crate::fit::qgam::err::err_param(r.as_array(), d, tau).map_err(map_err)
-}
-
 /// Fit the `tau` quantile with the ELF learning rate σ calibrated as qgam's
 /// `tuneLearnFast` does (see `gamrs::fit_quantile_qgam_with`). `version` is
 /// the qgam release, "2.0.0" or "1.3.4"; `pilot` the Gaussian pilot's
