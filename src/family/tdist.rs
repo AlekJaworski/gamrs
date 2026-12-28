@@ -478,17 +478,9 @@ impl Loss for TDist {
         Some(w)
     }
 
-    /// Trace-term weight derivatives consistent with `irls_observed_pair`'s
-    /// observed/expected weight switch (see `Loss::ift_trace_weight_derivs`).
-    ///
-    /// `A` (hence the score's `log|H|`) uses `W = ½·d²D/dμ²` on core rows and
-    /// the expected curvature `W = ½·EDmu2 = (ν+1)/((ν+3)σ²)` on outlier rows
-    /// (`|r| ≥ √(νσ²)`). We return `∂W/∂θ`, `∂W/∂μ` of that same `W`:
-    ///   - **core**: `∂W/∂θ_k = ½·dmu2th[k]`, `∂W/∂μ = ½·dmu3`.
-    ///   - **outlier**: `W = (ν+1)/((ν+3)σ²)` is μ-independent, so `∂W/∂μ = 0`
-    ///     and (matching mgcv `Dd`'s `EDmu2th`, `efam.r:1344`, with the ½):
-    ///       `∂W/∂(log σ²)     = −W`,
-    ///       `∂W/∂(log(ν − 2)) = 2(ν−2)/((ν+3)²σ²)`.
+    /// `∂W/∂θ_k = ½·dmu2th[k]` and `∂W/∂μ = ½·dmu3` of the observed weight
+    /// `W = ½·d²D/dμ²` that `observed_curvature_weights` puts in the score's
+    /// matrix, on every row (see `Loss::ift_trace_weight_derivs`).
     fn ift_trace_weight_derivs(
         &self,
         y: ndarray::ArrayView1<f64>,
@@ -503,7 +495,6 @@ impl Loss for TDist {
         let nu_minus_df = nu - MIN_DF;
         let q = nu * sigma2; // νσ²
         let qs_theta1 = sigma2 * nu_minus_df; // ∂q/∂θ_1
-                                              // Expected weight W_exp = ½·EDmu2 and its θ-derivatives.
 
         let mut dw_dtheta = Array2::<f64>::zeros((n, 2));
         let mut dw_dmu = Array1::<f64>::zeros(n);
@@ -515,14 +506,8 @@ impl Loss for TDist {
             let s3 = s2 * s;
             let wt_i = prior_w.map(|w| w[i]).unwrap_or(1.0);
 
-            // `∂W/∂θ_k = ½·dmu2th[k]`, `∂W/∂μ = ½·dmu3` (Level-1 formulas), on
-            // EVERY row. No outlier branch: this hook's contract is
-            // "derivatives of the weight actually in the matrix the score
-            // differentiates", and that matrix now carries the observed
-            // curvature everywhere (`pirls.rs` rebuilds `a_factor` from
-            // `observed_curvature_weights`). There used to be an
-            // expected-curvature branch here mirroring `irls_observed_pair`'s
-            // substitution; it went with the substitution.
+            // No expected-curvature branch for outlier rows: this differentiates
+            // the weight in the score's matrix, which is the observed one everywhere.
             let dmu2th_0 = 2.0 * nu_p1 * q * (3.0 * r2 - q) / s3;
             let dmu2th_1 =
                 2.0 * (nu_minus_df * (q - r2) * s + nu_p1 * qs_theta1 * (3.0 * r2 - q)) / s3;
