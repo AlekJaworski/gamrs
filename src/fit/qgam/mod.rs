@@ -46,7 +46,7 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::design::{DesignStrategy, Predictor, PreparedDesign};
 use crate::error::{GamrsError, Result};
-use crate::fit::quantile::{check_tau, elf_fitted_gam};
+use crate::fit::quantile::{check_tau, elf_fitted_gam, ElfSpace};
 use crate::fit::FittedGam;
 use crate::inner::CholeskySolver;
 use crate::input::{check_response, check_size};
@@ -54,7 +54,7 @@ use crate::outer::BracketedBrent;
 use crate::special::qnorm;
 use crate::traits::OuterSolver;
 
-use calibration::CalFastLoss;
+use calibration::{CalFastLoss, DesignMoments};
 
 /// What the calibration chose, in the units of `y`.
 #[derive(Clone, Debug)]
@@ -242,11 +242,15 @@ pub fn fit_quantile_qgam_weighted<D: DesignStrategy>(
     let log_sigma0 = (var_hat / 8.0).sqrt().ln();
     let fixed = fixed.or(exact.then_some(log_sigma0));
 
+    let space = ElfSpace::new(&prep)?;
+    let moments = DesignMoments::new(&prep.x_design);
     loop {
         let co =
             err * (2.0 * std::f64::consts::PI * var_hat).sqrt() / (2.0 * std::f64::consts::LN_2);
         let score = CalFastLoss {
             prep: &prep,
+            space: &space,
+            moments: &moments,
             y_std: y.mapv(|v| v / y_scale),
             prior_weights: prior_weights.map(|w| w.to_owned()),
             tau,

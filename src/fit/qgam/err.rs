@@ -109,14 +109,17 @@ impl ShashMle<'_> {
         let (mut v, mut g, mut h) = (0.0, Array1::zeros(4), Array2::zeros((4, 4)));
         for &y in self.r.iter() {
             v -= DENSITY.l0(y, t[0], t[1], t[2], t[3]);
-            if order > 0 {
+            if order == 1 {
                 let l1 = DENSITY.l1(y, t[0], t[1], t[2], t[3]);
                 for a in 0..4 {
                     g[a] -= l1[a];
                 }
             }
             if order > 1 {
-                let l2 = DENSITY.l2(y, t[0], t[1], t[2], t[3]);
+                let (l1, l2) = DENSITY.l1_l2(y, t[0], t[1], t[2], t[3]);
+                for a in 0..4 {
+                    g[a] -= l1[a];
+                }
                 for (k, &(a, b)) in L2_INDEX.iter().enumerate() {
                     h[[a, b]] -= l2[k];
                     if a != b {

@@ -44,11 +44,6 @@ pub use quasi::{quasibinomial_logit, quasipoisson_log, QuasiBinomial, QuasiPoiss
 pub use tdist::{tdist_identity, TDist, TVariance, MIN_DF as TDIST_MIN_DF};
 pub use tweedie::{tweedie_log, tweedie_log_fixed_p, Tweedie, TweedieVariance};
 
-// `elf::elf_parts` is crate-private — re-export at the family-module scope
-// so internal callers (`inner::ArmijoElfInner`) can use
-// `crate::family::elf_parts` exactly as before the split.
-pub(crate) use elf::elf_parts;
-
 /// Bundle of Loss + Link + VarianceFn. Phase 0 uses
 /// `Family<Gaussian, IdentityLink, ConstantVariance>`; later phases swap
 /// `(Bernoulli, LogitLink, BinomialVar)`, `(Tweedie, LogLink, TweedieVar)`, …

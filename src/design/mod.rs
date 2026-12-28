@@ -420,6 +420,7 @@ pub fn penalty_groups(s_list: &[Array2<f64>], rank_s_list: &[usize]) -> Vec<Pena
 /// `β = Tβ̃`, `T` orthogonal, rotating each group's coefficients onto the
 /// eigenvectors of its total penalty, range first. Coefficients whose penalty
 /// has no null space keep their basis.
+#[derive(Clone)]
 pub(crate) struct PenaltyBasis {
     /// Coefficients rotated together, and the rotation.
     blocks: Vec<(Vec<usize>, Array2<f64>)>,

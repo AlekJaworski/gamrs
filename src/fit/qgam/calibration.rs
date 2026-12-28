@@ -17,7 +17,7 @@ use ndarray_linalg::{Eigh, InverseC, UPLO};
 use crate::design::{combined_s, PreparedDesign};
 use crate::error::{GamrsError, Result};
 use crate::family::ElfLoss;
-use crate::fit::quantile::{elf_reml, ElfReml, ElfStart};
+use crate::fit::quantile::{elf_reml, ElfReml, ElfSpace, ElfStart};
 use crate::fit::{LambdaInit, MgcvInit};
 use crate::inner::LinearSolver;
 use crate::outer::MgcvNewton;
@@ -31,6 +31,8 @@ use super::QgamVersion;
 /// itself, so that Brent's tolerance `√ε·|log σ| + tol` sees those units too.
 pub(crate) struct CalFastLoss<'a> {
     pub prep: &'a PreparedDesign,
+    pub space: &'a ElfSpace,
+    pub moments: &'a DesignMoments,
     pub y_std: Array1<f64>,
     /// Prior weights: on the ELF fits and the scores, as qgam's `gam()` calls.
     pub prior_weights: Option<Array1<f64>>,
@@ -45,6 +47,22 @@ pub(crate) struct CalFastLoss<'a> {
     pub evaluations: RefCell<Vec<(f64, f64, ElfStart)>>,
     /// Where the current search range's evaluations begin.
     pub range_start: Cell<usize>,
+}
+
+/// `E(xx')` and `E(x)E(x)'` over the rows of the design.
+pub(crate) struct DesignMoments {
+    exxt: Array2<f64>,
+    exext: Array2<f64>,
+}
+
+impl DesignMoments {
+    pub fn new(x: &Array2<f64>) -> Self {
+        let x_mean = x.mean_axis(Axis(0)).expect("non-empty design");
+        Self {
+            exxt: x.t().dot(x) / x.nrows() as f64,
+            exext: outer(&x_mean, &x_mean),
+        }
+    }
 }
 
 impl CalFastLoss<'_> {
@@ -110,6 +128,7 @@ impl CalFastLoss<'_> {
         let w = self.prior_weights.as_ref().map(|w| w.view());
         elf_reml::<S, _>(
             self.prep,
+            self.space,
             self.y_std.view(),
             w,
             self.loss(log_sigma),
@@ -167,7 +186,15 @@ impl ScoreDerivatives for CalFastLoss<'_> {
         let reml = self.fit::<crate::inner::CholeskySolver>(log_sigma)?;
         let loss = self.loss(log_sigma);
         let w = self.prior_weights.as_ref().map(|w| w.view());
-        let value = sandwich_loss(self.prep, self.y_std.view(), w, &loss, &reml, self.version)?;
+        let value = sandwich_loss(
+            self.prep,
+            self.moments,
+            self.y_std.view(),
+            w,
+            &loss,
+            &reml,
+            self.version,
+        )?;
         let end = ElfStart {
             rho: reml.outer.theta.clone(),
             beta: reml.beta(),
@@ -202,6 +229,7 @@ fn no_derivatives() -> GamrsError {
 /// `n` rows, zero weights included, and the design moments are unweighted.
 fn sandwich_loss<S: LinearSolver>(
     prep: &PreparedDesign,
+    moments: &DesignMoments,
     y: ndarray::ArrayView1<f64>,
     prior_weights: Option<ndarray::ArrayView1<f64>>,
     loss: &ElfLoss,
@@ -233,14 +261,12 @@ fn sandwich_loss<S: LinearSolver>(
     let ess =
         l1.iter().map(|v| v.abs()).sum::<f64>().powi(2) / l1.iter().map(|v| v * v).sum::<f64>();
     let alpha = (ess / (p * p) as f64).min(1.0);
-    let x_mean = x.mean_axis(Axis(0)).expect("non-empty design");
-    let exxt = x.t().dot(x) / nf;
-    let exext = outer(&x_mean, &x_mean);
+    let DesignMoments { exxt, exext } = moments;
     let (l1_mean, l1_sq) = (
         l1.mean().unwrap_or(0.0),
         l1.mapv(|v| v * v).mean().unwrap_or(0.0),
     );
-    let v_indep = &exxt * l1_sq - &exext * (l1_mean * l1_mean);
+    let v_indep = exxt * l1_sq - exext * (l1_mean * l1_mean);
     let grads = x * &l1.view().insert_axis(Axis(1));
     let g_mean = grads.mean_axis(Axis(0)).expect("non-empty design");
     let centred = &grads - &g_mean.view().insert_axis(Axis(0));

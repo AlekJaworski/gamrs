@@ -106,6 +106,11 @@ impl ShashDensity {
     /// `[Dmm, Dmt, Dme, Dmp, Dtt, Dte, Dtp, Dee, Dep, Dpp]` (observed, i.e.
     /// the data-dependent second derivative, matching mgcv's `l2`).
     pub fn l2(&self, y: f64, mu: f64, tau: f64, eps: f64, phi: f64) -> [f64; 10] {
+        self.l1_l2(y, mu, tau, eps, phi).1
+    }
+
+    /// [`Self::l1`] and [`Self::l2`], the parts they share computed once.
+    pub fn l1_l2(&self, y: f64, mu: f64, tau: f64, eps: f64, phi: f64) -> ([f64; 4], [f64; 10]) {
         let sig = tau.exp();
         let del = phi.exp();
         let z = (y - mu) / (sig * del);
@@ -116,6 +121,8 @@ impl ShashDensity {
         let sech_g = 1.0 / g.cosh();
         let de = g.tanh() - 0.5 * (2.0 * g).sinh();
         let dm = (1.0 / (del * sig * s_sp1)) * (del * de + z / s_sp1);
+        let dt = zsd * dm - 1.0;
+        let dp = dt + 1.0 - del * asinh_z * de - 2.0 * self.phi_pen * phi;
 
         let dme = (sech_g * sech_g - (2.0 * g).cosh()) / (sig * s_sp1);
         let dte = zsd * dme;
@@ -132,7 +139,10 @@ impl ShashDensity {
         let dmp = dmt + de / (sig * s_sp1) - del * asinh_z * dme;
         let dtp = zsd * dmp;
         let dpp = dtp - del * asinh_z * dep + del * (z / s_sp1 - asinh_z) * de - 2.0 * self.phi_pen;
-        [dmm, dmt, dme, dmp, dtt, dte, dtp, dee, dep, dpp]
+        (
+            [dm, dt, de, dp],
+            [dmm, dmt, dme, dmp, dtt, dte, dtp, dee, dep, dpp],
+        )
     }
 
     /// Per-observation third derivatives in PARAM space `(μ, τ, ε, φ)`, packed
@@ -244,8 +254,7 @@ impl ShashDensity {
     /// correction; μ, ε, φ are identity links and contribute 0 there.
     pub fn l2_eta(&self, y: f64, eta: [f64; 4], b: f64) -> [f64; 10] {
         let [mu, tau, eps, phi] = Self::linkinv(eta, b);
-        let l1 = self.l1(y, mu, tau, eps, phi);
-        let l2 = self.l2(y, mu, tau, eps, phi);
+        let (l1, l2) = self.l1_l2(y, mu, tau, eps, phi);
         let dp = link_dparam(eta, b); // [dp_k/dη_k]
         let d2p = link_d2param(eta, b); // [d²p_k/dη_k²] (only index 1 nonzero)
         let mut out = [0.0_f64; 10];

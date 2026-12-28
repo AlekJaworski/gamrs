@@ -27,7 +27,7 @@ pub mod pirls;
 pub(crate) mod split;
 pub use split::DesignMatrix;
 
-pub use armijo::{ArmijoElfInner, ArmijoElfOpts};
+pub use armijo::{ArmijoElfInner, ArmijoElfOpts, ElfPoint};
 pub use closed_form::{gaussian_inner_solve, GaussianClosedFormInner};
 pub use linalg::{
     chol_back_solve, chol_forward_solve, factor_and_solve, CholeskySolver, LinearSolver, LuSolver,

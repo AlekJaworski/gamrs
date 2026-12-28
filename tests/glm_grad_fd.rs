@@ -230,7 +230,7 @@ fn elf_grad_matches_fd() {
             ..ArmijoElfOpts::default()
         },
         beta_init: None,
-        last_beta: Default::default(),
+        last_end: Default::default(),
         _solver: PhantomData,
     };
     let score = EnvelopeScore::<ElfLoss, _, _, CholeskySolver>::with_inner(
