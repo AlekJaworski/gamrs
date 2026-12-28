@@ -1,6 +1,6 @@
 //! Negative Binomial with log link.
 
-use crate::traits::{Level1ShapeDerivs, Link, Loss, VarianceFn};
+use crate::traits::{Level1ShapeDerivs, Level2ShapeDerivs, Link, Loss, VarianceFn};
 
 use super::link::LogLink;
 use super::Family;
@@ -164,6 +164,58 @@ impl Loss for NegBin {
         prior_w: Option<ndarray::ArrayView1<f64>>,
     ) -> Option<Level1ShapeDerivs> {
         Some(negbin_dd_level1(y, eta, self.theta, prior_w))
+    }
+
+    /// `nb()$Dd(level = 2)`, with `log θ` as the shape axis.
+    fn level2_shape_derivatives(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        eta: ndarray::ArrayView1<f64>,
+        prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> Option<Level2ShapeDerivs> {
+        use ndarray::{Array1, Array2};
+        let n = y.len();
+        let th = self.theta;
+        let mut d = Level2ShapeDerivs {
+            dmu4: Array1::zeros(n),
+            dmu3_th: Array2::zeros((n, 1)),
+            dth2: Array2::zeros((n, 1)),
+            dmu_th2: Array2::zeros((n, 1)),
+            dmu2_th2: Array2::zeros((n, 1)),
+        };
+        for i in 0..n {
+            let mu = LogLink.inverse_link(eta[i]);
+            let w2 = 2.0 * prior_w.map_or(1.0, |w| w[i]);
+            let (yth, muth) = (y[i] + th, mu + th);
+            let (r, t) = (yth / muth, th / muth);
+            d.dmu4[i] = w2 * 6.0 * (y[i] / mu.powi(4) - yth / muth.powi(4));
+            d.dmu3_th[[i, 0]] = 2.0 * w2 * th * (1.0 - 3.0 * r) / muth.powi(3);
+            d.dth2[[i, 0]] = -w2 * th * (r.ln() + t * r - r - 2.0 * t + 1.0 + th / yth);
+            d.dmu_th2[[i, 0]] = w2 * t * (2.0 * t * r - r - 2.0 * t + 1.0);
+            d.dmu2_th2[[i, 0]] = w2 * t * (-6.0 * r * t + 2.0 * r + 4.0 * t - 1.0) / muth;
+        }
+        Some(d)
+    }
+
+    /// `nb()$ls`'s `lsth2`.
+    fn sum_saturated_log_lik_d2theta(
+        &self,
+        y: ndarray::ArrayView1<f64>,
+        _scale: f64,
+        prior_w: Option<ndarray::ArrayView1<f64>>,
+    ) -> Vec<f64> {
+        use crate::special::{digamma, trigamma};
+        let th = self.theta;
+        let (psi0, psi1) = (digamma(th), trigamma(th));
+        let mut acc = 0.0;
+        for (i, &yi) in y.iter().enumerate() {
+            let yth = yi + th;
+            let term =
+                (yth / th).ln() - digamma(yth) + psi0 + th * (psi1 - trigamma(yth)) + th / yth
+                    - 1.0;
+            acc -= prior_w.map_or(1.0, |w| w[i]) * th * term;
+        }
+        vec![acc]
     }
 
     /// `Σᵢ ∂ls_i/∂(log θ)` — closed form for NegBin. The saturated log-lik

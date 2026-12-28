@@ -191,6 +191,39 @@ impl<L: Loss + Clone, K: Link + Clone, V: VarianceFn + Clone, S: LinearSolver> I
         ))
     }
 
+    /// A canonical link's observed weight is its Fisher weight, so the Newton
+    /// form differentiates the same `A`.
+    fn log_det_beta_chain_hessian(
+        &self,
+        fit: &Self::Fit,
+        rho: &Array1<f64>,
+        s_blocks: &[crate::design::PenaltyBlock],
+    ) -> Option<Array2<f64>> {
+        let loss = &self.family.loss;
+        if loss.use_newton_irls()
+            || loss.has_observed_curvature()
+            || !self.family.link.is_canonical()
+        {
+            return None;
+        }
+        let prior_w =
+            (self.prior_weights.clone()).unwrap_or_else(|| Array1::ones(self.x_design.nrows()));
+        let tk = tk_kkt_inputs_from(
+            &self.family,
+            &self.y,
+            &fit.mu,
+            &fit.beta,
+            &prior_w,
+            &self.x_design,
+            &self.s_list,
+            s_blocks,
+            rho,
+            fit.a_inv_ref().clone(),
+            None,
+        );
+        self.newton_log_det_hessian(fit, rho, s_blocks, &tk)
+    }
+
     fn lazy_tk_kkt_inputs(
         &self,
         fit: &Self::Fit,

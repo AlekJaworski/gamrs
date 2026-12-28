@@ -12,7 +12,7 @@
 //! - `builder` — `ShapeInnerBuilder` trait + `PirlsInnerBuilder`.
 //! - `score`   — `ShapeAwareEnvelopeScore` struct, type aliases,
 //!   `ScoreDerivatives` impl, and the orchestrating `fit_inner_at` /
-//!   `score_value` helpers + `FrozenBetaCtx`.
+//!   `score_value` helpers + `AtBetaHat`.
 //! - `gradient` — `compute_rho_envelope_gradient` (single source of
 //!   truth), `compute_value`, `compute_value_grad`, `eval_grad_*`,
 //!   `analytic_shape_grad_via_ift`.

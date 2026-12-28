@@ -1,8 +1,8 @@
 //! Value + gradient paths for `ShapeAwareEnvelopeScore`.
 //!
 //! `compute_rho_envelope_gradient` is the single source of truth for the
-//! per-term ρ-gradient (called from `compute_value_grad`, `eval_grad_with_fit`,
-//! `eval_grad_frozen_beta`, and the python-side diagnostic). Every
+//! per-term ρ-gradient (called from `compute_value_grad`, `eval_grad_with_fit`
+//! and the python-side diagnostic). Every
 //! gradient path lives here so the formula stays in one place.
 
 use ndarray::{Array1, Array2};
@@ -14,7 +14,7 @@ use crate::traits::{Level1ShapeDerivs, Link, Loss, VarianceFn};
 
 use super::super::profile::Profile;
 use super::builder::ShapeInnerBuilder;
-use super::score::{FrozenBetaCtx, ShapeAwareEnvelopeScore};
+use super::score::{AtBetaHat, ShapeAwareEnvelopeScore};
 
 mod shape_ift;
 
@@ -28,8 +28,8 @@ where
     S: LinearSolver,
 {
     /// SINGLE SOURCE OF TRUTH for the per-term envelope ρ-gradient.
-    /// Called from `compute_value_grad`, `eval_grad_with_fit`,
-    /// `eval_grad_frozen_beta`, and the python-side diagnostic — every
+    /// Called from `compute_value_grad`, `eval_grad_with_fit`
+    /// and the python-side diagnostic — every
     /// gradient evaluation path goes through here.
     ///
     /// Formula (at PIRLS-converged β):
@@ -263,7 +263,7 @@ where
                     crate::inner::pirls::newton_score_weights(family, &self.y, &fit.mu, &prior);
                 let rho_arr = Array1::from(rho_slice.to_vec());
                 Some(
-                    crate::score::hess_ift::build_xtwx(&self.x_design, &w_obs)
+                    self.x_design.split().xtwx(w_obs.view())
                         + crate::design::combined_s(&self.s_list, &rho_arr, self.x_design.ncols()),
                 )
             } else {
@@ -313,12 +313,6 @@ where
     pub(super) fn compute_value_grad(&self, theta: &Array1<f64>) -> Result<(f64, Array1<f64>)> {
         let (v, g) = self.value_grad(theta, true)?;
         Ok((v.unwrap_or(f64::NAN), g))
-    }
-
-    /// The gradient alone, for FD-Hessian probes that discard the value (Tweedie's
-    /// saturated log-likelihood makes the value cost as much as the gradient).
-    pub(super) fn compute_grad(&self, theta: &Array1<f64>) -> Result<Array1<f64>> {
-        Ok(self.value_grad(theta, false)?.1)
     }
 
     fn value_grad(

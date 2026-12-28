@@ -1,15 +1,18 @@
-//! The outer Newton's Hessian for inverse Gaussian (`EnvelopeScore`), Tweedie
-//! and scat (shape-aware score) is assembled in closed form from the one
+//! The outer Newton's Hessian for the GLMs (`EnvelopeScore`) and for Tweedie,
+//! scat and negative binomial (shape-aware score) is assembled in closed form from the one
 //! converged fit. It must be the derivative of the gradient the optimiser
 //! follows: an FD of `value_and_grad` is the oracle, weighted and unweighted,
 //! off the optimum.
 
 use gamrs::design::{Additive, DesignStrategy, MarginKind, PreparedDesign, TermSpec};
-use gamrs::family::{inverse_gaussian_log, tweedie_log, tweedie_log_fixed_p, InverseGaussian};
+use gamrs::family::{
+    bernoulli_logit, inverse_gaussian_log, negbin_log, poisson_log, tweedie_log,
+    tweedie_log_fixed_p, Bernoulli, InverseGaussian, Poisson,
+};
 use gamrs::inner::{CholeskySolver, PirlsInner, PirlsOpts};
 use gamrs::score::penalty_det::PenaltyLogDet;
 use gamrs::score::{
-    EnvelopeScore, MgcvTwoSigmaProfile, OwnedByLossProfile, PirlsInnerBuilder,
+    EnvelopeScore, FixedAtOneProfile, MgcvTwoSigmaProfile, OwnedByLossProfile, PirlsInnerBuilder,
     ShapeAwareEnvelopeScore,
 };
 use gamrs::traits::{CoordsKind, ScoreDerivatives};
@@ -115,14 +118,16 @@ fn assert_hess_matches_fd<S: ScoreDerivatives>(label: &str, score: &S, probes: &
     assert!(worst <= 1e-6, "{label}: rel {worst:.2e}");
 }
 
-fn envelope_check<L, K, V>(
+fn envelope_check<L, K, V, P>(
     label: &str,
     d: &Data,
     y: Array1<f64>,
     weights: Option<Array1<f64>>,
     family: gamrs::family::Family<L, K, V>,
     loss: L,
+    profile: P,
 ) where
+    P: gamrs::score::Profile<L>,
     L: gamrs::traits::Loss + Clone,
     K: gamrs::traits::Link + Clone,
     V: gamrs::traits::VarianceFn + Clone,
@@ -139,7 +144,7 @@ fn envelope_check<L, K, V>(
     let score = EnvelopeScore::<L, _, _, CholeskySolver>::with_inner(
         pirls,
         loss,
-        MgcvTwoSigmaProfile,
+        profile,
         y,
         d.prep.s_list.clone(),
         d.prep.rank_s_list.clone(),
@@ -162,7 +167,64 @@ fn inverse_gaussian_hessian_matches_fd() {
             w,
             inverse_gaussian_log(),
             InverseGaussian,
+            MgcvTwoSigmaProfile,
         );
+    }
+}
+
+/// Canonical links: the weights move with ρ to second order too.
+#[test]
+fn poisson_and_binomial_hessians_match_fd() {
+    for (terms, name) in [(additive(), "additive"), (tensor(), "tensor")] {
+        let d = data(300, terms);
+        let row = |f: &dyn Fn(usize) -> f64| Array1::from_iter((0..d.eta.len()).map(f));
+        let counts = row(&|i| (d.eta[i].exp() * 2.0 * d.uniforms[i]).round());
+        let hits = row(&|i| {
+            f64::from(u8::from(
+                d.uniforms[i] < 1.0 / (1.0 + (1.0 - d.eta[i]).exp()),
+            ))
+        });
+        for w in [None, Some(d.weights.clone())] {
+            envelope_check(
+                &format!("poisson {name} weighted={}", w.is_some()),
+                &d,
+                counts.clone(),
+                w.clone(),
+                poisson_log(),
+                Poisson,
+                FixedAtOneProfile,
+            );
+            envelope_check(
+                &format!("binomial {name} weighted={}", w.is_some()),
+                &d,
+                hits.clone(),
+                w,
+                bernoulli_logit(),
+                Bernoulli,
+                FixedAtOneProfile,
+            );
+        }
+    }
+}
+
+#[test]
+fn negbin_hessian_matches_fd() {
+    for terms in [additive(), tensor()] {
+        let d = data(300, terms);
+        let y = Array1::from_iter((0..d.eta.len()).map(|i| {
+            let spread = -(1.0 - d.uniforms[i]).ln();
+            (d.eta[i].exp() * spread).round()
+        }));
+        for weights in [None, Some(d.weights.clone())] {
+            let label = format!("negbin weighted={}", weights.is_some());
+            let score = fixed_scale_score(&d, y.clone(), weights, negbin_log(2.0));
+            // θ = [ρ₀, ρ₁, log θ].
+            assert_hess_matches_fd(
+                &label,
+                &score,
+                &[&[0.0, 2.0, 0.5], &[4.0, -1.0, 2.0], &[1.0, 5.0, -0.5]],
+            );
+        }
     }
 }
 
@@ -226,6 +288,37 @@ fn tweedie_check(d: &Data) {
     }
 }
 
+fn fixed_scale_score<L, K, V>(
+    d: &Data,
+    y: Array1<f64>,
+    prior_weights: Option<Array1<f64>>,
+    family_base: gamrs::family::Family<L, K, V>,
+) -> gamrs::score::ShapeAwarePirlsScore<L, K, V>
+where
+    L: gamrs::traits::Loss + Clone,
+    K: gamrs::traits::Link + Clone,
+    V: gamrs::traits::VarianceFn + Clone,
+{
+    ShapeAwareEnvelopeScore {
+        x_design: d.prep.x_design.clone(),
+        y,
+        prior_weights,
+        s_list: d.prep.s_list.clone().into(),
+        s_blocks: Default::default(),
+        family_base,
+        log_det_s: PenaltyLogDet::of(&d.prep),
+        mp: d.prep.mp,
+        coords: CoordsKind::Identity,
+        pirls_opts: tight_opts(),
+        inner_builder: PirlsInnerBuilder,
+        profile: FixedAtOneProfile,
+        _solver: PhantomData,
+        last_fit: std::cell::RefCell::new(None),
+        accepted_fit: std::cell::RefCell::new(None),
+        stats: gamrs::stats::FitStats::new(),
+    }
+}
+
 #[test]
 fn scat_hessian_matches_fd() {
     for terms in [additive(), tensor()] {
@@ -240,24 +333,12 @@ fn scat_check(d: &Data) {
         d.eta[i] + spike * (u[d.eta.len() + i] - 0.5)
     }));
     for weights in [None, Some(d.weights.clone())] {
-        let score: gamrs::score::ShapeAwarePirlsScore<_, _, _> = ShapeAwareEnvelopeScore {
-            x_design: d.prep.x_design.clone(),
-            y: y.clone(),
-            prior_weights: weights.clone(),
-            s_list: d.prep.s_list.clone().into(),
-            s_blocks: Default::default(),
-            family_base: gamrs::family::tdist_identity(5.0, 0.1),
-            log_det_s: PenaltyLogDet::of(&d.prep),
-            mp: d.prep.mp,
-            coords: CoordsKind::Identity,
-            pirls_opts: tight_opts(),
-            inner_builder: PirlsInnerBuilder,
-            profile: gamrs::score::FixedAtOneProfile,
-            _solver: PhantomData,
-            last_fit: std::cell::RefCell::new(None),
-            accepted_fit: std::cell::RefCell::new(None),
-            stats: gamrs::stats::FitStats::new(),
-        };
+        let score = fixed_scale_score(
+            d,
+            y.clone(),
+            weights.clone(),
+            gamrs::family::tdist_identity(5.0, 0.1),
+        );
         // θ = [ρ₀, ρ₁, log σ², log(ν − 2)].
         assert_hess_matches_fd(
             &format!("scat weighted={}", weights.is_some()),

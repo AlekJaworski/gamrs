@@ -16,22 +16,13 @@ use super::super::penalty_det::PenaltyLogDet;
 use super::super::profile::{FixedAtOneProfile, OwnedByLossProfile, Profile};
 use super::builder::{PirlsInnerBuilder, ShapeInnerBuilder};
 
-/// Frozen-β̂ context shared between `eval_grad_with_fit` and
-/// `eval_grad_frozen_beta`. Holds the converged-inner quantities that
-/// stay constant across ±h shape probes.
-///
-/// Per-term vectors (`bsb_per_term`, `tr_hinv_s_per_term`, length T) feed
-/// the per-ρ_j envelope gradient at frozen β̂; `bsb_total = Σ_j λ_j · bsb_j`
-/// feeds the φ formula / shape gradient (where the family sees the
-/// penalty contribution aggregated). `deviance`, `phi_center`,
-/// `n_minus_mp` are scalars.
+/// What the gradient worked out at β̂ and the Hessian reads again:
+/// `bsb_per_term[j] = β'S_jβ` and `bsb_total = Σ_j λ_j · bsb_j`.
 #[derive(Clone)]
-pub(super) struct FrozenBetaCtx {
+pub(super) struct AtBetaHat {
     pub(super) bsb_per_term: Vec<f64>,
-    pub(super) tr_hinv_s_per_term: Vec<f64>,
     pub(super) bsb_total: f64,
     pub(super) phi_center: f64,
-    pub(super) n_minus_mp: f64,
     pub(super) deviance: f64,
 }
 
@@ -134,14 +125,6 @@ where
     }
 
     fn value_grad_hess(&self, theta: &Array1<f64>) -> Result<(f64, Array1<f64>, Array2<f64>)> {
-        // Coupled value/grad/Hess at θ. The Hessian path uses ONE inner
-        // PIRLS fit at θ (the same one that produces (v, g)) and then
-        // does central FD on the analytic gradient with **frozen β̂** at
-        // the ±h probes. This is v0.x's `tweedie_theta_grad_hess_analytic`
-        // recipe generalised — at converged β̂ the gradient's β-chain is
-        // zero by envelope theorem, so FD-on-grad-at-frozen-β̂ is exact
-        // to O(h) in the Hessian (same accuracy as FD-on-grad with
-        // re-converged β̂, at 1 PIRLS solve instead of 2d+1).
         self.compute_value_grad_hess_analytical(theta)
     }
 

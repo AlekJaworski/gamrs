@@ -1,5 +1,5 @@
 //! The IFT-based analytic θ-gradient of `ShapeAwareEnvelopeScore`, and the gradient
-//! evaluations on a given or frozen-β fit.
+//! evaluation on a given fit.
 
 use super::*;
 
@@ -210,8 +210,7 @@ where
 
     /// Gradient at θ given an already-converged inner fit at θ. Mirrors
     /// `compute_value_grad`'s gradient block (no second PIRLS solve).
-    /// Returns the gradient plus a `FrozenBetaCtx` that the FD probes
-    /// reuse to skip the per-probe inner solve.
+    /// Returns the gradient plus the `AtBetaHat` the Hessian reuses.
     ///
     /// Thin `None`-cache wrapper kept for API symmetry with
     /// `eval_grad_with_fit_cached` (the variant the FD-Hessian path calls);
@@ -222,7 +221,7 @@ where
         theta: &Array1<f64>,
         fit: &GaussianInnerFit<S>,
         family: &Family<L, K, V>,
-    ) -> Result<(Array1<f64>, FrozenBetaCtx)> {
+    ) -> Result<(Array1<f64>, AtBetaHat)> {
         let rho_slice: Vec<f64> = theta.iter().take(self.s_list.len()).copied().collect();
         let tk = self.newton_tk(fit, family, &rho_slice);
         self.eval_grad_with_fit_cached(theta, fit, family, None, tk.as_ref())
@@ -241,7 +240,7 @@ where
         family: &Family<L, K, V>,
         level1_cached: Option<&Level1ShapeDerivs>,
         newton_tk: Option<&crate::inner::TkKKTInputs>,
-    ) -> Result<(Array1<f64>, FrozenBetaCtx)> {
+    ) -> Result<(Array1<f64>, AtBetaHat)> {
         let n_terms = self.s_list.len();
         let n_shape = family.n_shape_params();
         let rho_slice: Vec<f64> = theta.slice(ndarray::s![..n_terms]).to_vec();
@@ -363,135 +362,12 @@ where
         }
         Ok((
             g,
-            FrozenBetaCtx {
+            AtBetaHat {
                 bsb_per_term,
-                tr_hinv_s_per_term,
                 bsb_total,
                 phi_center,
-                n_minus_mp: (fit.n as f64) - (self.mp as f64),
                 deviance: fit.deviance,
             },
         ))
-    }
-
-    /// Evaluate the analytic envelope gradient at `theta` using a FROZEN
-    /// inner fit (β̂, μ̂, tr(H⁻¹S), bsb, deviance from θ_center). The
-    /// family is cloned and `set_shape_params(θ[1..])` is called so the
-    /// shape-gradient sees the perturbed state.
-    ///
-    /// Shape-gradient dispatch mirrors `compute_value_grad` /
-    /// `eval_grad_with_fit`: closed-form `analytic_shape_score_gradient`
-    /// → Level-1 `analytic_shape_grad_via_ift` → panic. The IFT branch
-    /// recomputes the per-row Level-1 derivatives at frozen `eta` but with
-    /// the perturbed family so the resulting gradient picks up the shape
-    /// perturbation — exactly what the Hessian FD probes need from a
-    /// frozen-β evaluator. Without the IFT branch, TDist / NegBin / Ocat
-    /// (which only provide Level-1, not closed-form, shape derivatives)
-    /// would have no way to drive `hess_via_fd_frozen_beta`'s shape FD
-    /// probes and the dispatch had to fall back to `hess_via_ift_analytic`
-    /// (2·n_shape PIRLS per outer iter).
-    pub(in crate::score::shape_aware) fn eval_grad_frozen_beta(
-        &self,
-        theta: &Array1<f64>,
-        fit: &GaussianInnerFit<S>,
-        ctx: &FrozenBetaCtx,
-    ) -> Result<Array1<f64>> {
-        let n_terms = self.s_list.len();
-        let n_shape = self.family_base.n_shape_params();
-        debug_assert_eq!(theta.len(), n_terms + n_shape);
-        debug_assert_eq!(ctx.bsb_per_term.len(), n_terms);
-        let rho_slice: Vec<f64> = theta.slice(ndarray::s![..n_terms]).to_vec();
-        let shape_slice: Vec<f64> = theta.iter().skip(n_terms).copied().collect();
-
-        let mut family = self.family_base.clone();
-        if n_shape > 0 {
-            family.set_shape_params(&shape_slice);
-        }
-
-        // bsb_total at perturbed ρ but frozen-β bsb_j per term.
-        let bsb_total: f64 = (0..n_terms)
-            .map(|j| rho_slice[j].exp() * ctx.bsb_per_term[j])
-            .sum();
-
-        // φ at the perturbed family — OwnedByLossProfile (Tweedie) reads
-        // `loss.phi`; FixedAtOneProfile stays at 1. Either way the
-        // frozen-fit handles (bsb_per_term, tr_hinv_s_per_term) are reused.
-        let phi = self
-            .profile
-            .dispersion(
-                &family.loss,
-                fit,
-                1.0,
-                bsb_total,
-                fit.p as f64,
-                self.mp,
-                self.prior_weights.as_ref().map(|w| w.view()),
-            )
-            .unwrap_or(ctx.phi_center);
-
-        // Reuse the same envelope ρ-gradient helper so the formula stays
-        // in one place (commit message: DRY).
-        let tk = self.newton_tk(fit, &family, &rho_slice);
-        let rho_grad = self.compute_rho_envelope_gradient(
-            fit,
-            &family,
-            &rho_slice,
-            &ctx.bsb_per_term,
-            &ctx.tr_hinv_s_per_term,
-            phi,
-            tk.as_ref(),
-        )?;
-        let mut g = Array1::<f64>::zeros(n_terms + n_shape);
-        for j in 0..n_terms {
-            g[j] = rho_grad[j];
-        }
-        if n_shape > 0 {
-            let dp = ctx.deviance + bsb_total;
-            if let Some(analytic) = family.loss.analytic_shape_score_gradient(
-                self.y.view(),
-                fit.mu.view(),
-                dp,
-                ctx.n_minus_mp,
-                phi,
-                self.prior_weights.as_ref().map(|w| w.view()),
-            ) {
-                debug_assert_eq!(analytic.len(), n_shape);
-                for k in 0..n_shape {
-                    g[n_terms + k] = analytic[k];
-                }
-                if let Some(chain) = self.shape_log_det_chain(fit, &family, &rho_slice, tk.as_ref())
-                {
-                    for k in 0..n_shape {
-                        g[n_terms + k] += 0.5 * chain[k];
-                    }
-                }
-            } else if let Some(level1) = family.loss.level1_shape_derivatives(
-                self.y.view(),
-                fit.eta.view(),
-                self.prior_weights.as_ref().map(|w| w.view()),
-            ) {
-                // IFT analytic shape gradient at frozen β̂ / μ̂ / η̂ but
-                // PERTURBED family. The Level-1 derivs above already
-                // reflect the perturbed (ν, σ²) / θ_NB / etc; the IFT
-                // pieces (A⁻¹, h_diag) are recomputed inside via the
-                // frozen `fit`. This is the structural twin of
-                // `compute_value_grad`'s IFT path but without re-running
-                // PIRLS at θ ± h.
-                let shape_grad =
-                    self.analytic_shape_grad_via_ift(fit, &family, &level1, n_terms, tk.as_ref())?;
-                debug_assert_eq!(shape_grad.len(), n_shape);
-                for k in 0..n_shape {
-                    g[n_terms + k] = shape_grad[k];
-                }
-            } else {
-                panic!(
-                    "eval_grad_frozen_beta called for a family without \
-                     analytic_shape_score_gradient or level1_shape_derivatives \
-                     — gate this with has_analytic_shape_grad / has_ift_shape_grad \
-                     in the caller."
-                );
-            }
-        }
-        Ok(g)
     }
 }

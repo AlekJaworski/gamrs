@@ -20,7 +20,7 @@ mod solver;
 use log_det::family_observed_score_weights;
 pub(crate) use log_det::{
     lazy_newton_log_det_h, lazy_tk_kkt_inputs, newton_log_det_rho_hessian, newton_score_weights,
-    score_log_det_h, score_log_det_h_applies, OBS_PD_FALLBACK, OBS_PD_OK,
+    score_log_det_h, score_log_det_h_applies, tk_kkt_inputs_from, OBS_PD_FALLBACK, OBS_PD_OK,
 };
 pub use log_det::{observed_pd_counts, reset_observed_pd_counts};
 

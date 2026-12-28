@@ -108,10 +108,20 @@ where
         // the consistent closed-form path") because its working-response
         // REML treats W as β-frozen, so the analytic Hessian must too.
         let skip_w_chain = self.loss.skip_w_chain_in_hessian();
+        let has_w_chain = inner.dw_deta.is_some() && inner.x_design.is_some() && !skip_w_chain;
+        // The inner's exact log|A| curvature, where it has one, replaces the
+        // trace and first-order W-chain pieces below.
+        let log_det_h2 = has_w_chain
+            .then(|| {
+                let rho = Array1::from_iter(lambda.iter().map(|l| l.ln()));
+                self.inner
+                    .log_det_beta_chain_hessian(inner, &rho, &self.s_blocks)
+            })
+            .flatten();
         let w_chain: Option<(Vec<Array1<f64>>, Vec<Array1<f64>>)> = match (
             inner.dw_deta.as_ref(),
             inner.x_design.as_ref(),
-            skip_w_chain,
+            skip_w_chain || log_det_h2.is_some(),
         ) {
             (Some(_dw), Some(x), false) => {
                 let xs = x.split();
@@ -137,14 +147,6 @@ where
         } else {
             inner.dw_deta.as_ref()
         };
-
-        // The inner's exact log|A| curvature, where it has one, replaces the
-        // trace and first-order W-chain pieces below.
-        let log_det_h2 = w_chain.as_ref().and_then(|_| {
-            let rho = Array1::from_iter(lambda.iter().map(|l| l.ln()));
-            self.inner
-                .log_det_beta_chain_hessian(inner, &rho, &self.s_blocks)
-        });
 
         let mut h = Array2::<f64>::zeros((m, m));
         for i in 0..m {
