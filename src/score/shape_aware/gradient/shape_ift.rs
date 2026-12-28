@@ -208,32 +208,11 @@ where
         Ok(grad)
     }
 
-    /// Gradient at θ given an already-converged inner fit at θ. Mirrors
-    /// `compute_value_grad`'s gradient block (no second PIRLS solve).
-    /// Returns the gradient plus the `AtBetaHat` the Hessian reuses.
-    ///
-    /// Thin `None`-cache wrapper kept for API symmetry with
-    /// `eval_grad_with_fit_cached` (the variant the FD-Hessian path calls);
-    /// currently no in-crate caller, hence `allow(dead_code)`.
-    #[allow(dead_code)]
+    /// Gradient at θ given an already-converged inner fit at θ, without the
+    /// second PIRLS solve `compute_value_grad` would make. Returns the gradient
+    /// plus the `AtBetaHat` the Hessian reuses. `level1_cached` and `newton_tk`
+    /// are the caller's, which needs both at the same θ.
     pub(in crate::score::shape_aware) fn eval_grad_with_fit(
-        &self,
-        theta: &Array1<f64>,
-        fit: &GaussianInnerFit<S>,
-        family: &Family<L, K, V>,
-    ) -> Result<(Array1<f64>, AtBetaHat)> {
-        let rho_slice: Vec<f64> = theta.iter().take(self.s_list.len()).copied().collect();
-        let tk = self.newton_tk(fit, family, &rho_slice);
-        self.eval_grad_with_fit_cached(theta, fit, family, None, tk.as_ref())
-    }
-
-    /// Cached variant of [`Self::eval_grad_with_fit`] — accepts a
-    /// pre-computed `Level1ShapeDerivs` to skip the internal
-    /// `family.loss.level1_shape_derivatives(...)` call. Used by
-    /// `compute_value_grad_hess_analytical` to share Level-1 with the
-    /// Hessian dispatch (both consumers need it at the same θ; cost was
-    /// being paid twice).
-    pub(in crate::score::shape_aware) fn eval_grad_with_fit_cached(
         &self,
         theta: &Array1<f64>,
         fit: &GaussianInnerFit<S>,
