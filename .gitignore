@@ -34,3 +34,4 @@ venv/
 # is a local dev convenience (the wheel/CI build uses pip + maturin).
 uv.lock
 
+/proofs/.lake/

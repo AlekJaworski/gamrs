@@ -259,10 +259,8 @@ where
     V: VarianceFn + Clone,
 {
     use ndarray_linalg::{Cholesky, Eigh, UPLO};
-    let n = x_design.nrows();
 
     let a_newton = newton_a(family, y, mu, prior_w, x_design, s_list, s_blocks, rho)?;
-    let xs = x_design.split();
 
     // A_newton⁻¹ — Cholesky-first (PSD common case for NegBin α>0); eigh
     // fallback for indefinite spectra (IG + log ~43% negative-α path).
@@ -279,6 +277,35 @@ where
         }
         ((&eigvecs / &eigs).dot(&eigvecs.t()), eigen_log_det(&eigs))
     };
+    let lev_uw = x_design.split().leverage(a_inv.view());
+    Some(tk_kkt_inputs_from(
+        family, y, mu, beta, prior_w, x_design, s_list, s_blocks, rho, a_inv, lev_uw, log_det,
+    ))
+}
+
+/// [`lazy_tk_kkt_inputs`] from an `A⁻¹` that is already formed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tk_kkt_inputs_from<L, K, V>(
+    family: &Family<L, K, V>,
+    y: &Array1<f64>,
+    mu: &Array1<f64>,
+    beta: &Array1<f64>,
+    prior_w: &Array1<f64>,
+    x_design: &super::super::DesignMatrix,
+    s_list: &[Array2<f64>],
+    s_blocks: &[crate::design::PenaltyBlock],
+    rho: &Array1<f64>,
+    a_inv: Array2<f64>,
+    lev_uw: Array1<f64>,
+    log_det: Option<f64>,
+) -> super::super::TkKKTInputs
+where
+    L: Loss + Clone,
+    K: Link + Clone,
+    V: VarianceFn + Clone,
+{
+    let n = x_design.nrows();
+    let xs = x_design.split();
 
     // a1[i]: v0.x `src/reml/mod.rs:2392-2415`. Newton branch uses
     // w_newton[i] (signed).
@@ -324,8 +351,6 @@ where
         a2[i] = prior_w[i] * wf * (f2 - f1 * g2n) / (g_prime_mu * g_prime_mu);
     }
 
-    let lev_uw = xs.leverage(a_inv.view());
-
     // Per-term b1_k = -λ_k · A_newton⁻¹ · S_k · β; eta1_k = X · b1_k;
     // tr(A_newton⁻¹ · S_k). Multi-smooth port of mgcv_rust
     // `src/reml/mod.rs:2401-2484`.
@@ -350,7 +375,7 @@ where
         tr_a_newton_inv_s_per_term.push(b.trace(a_inv.view(), s_list[k].view()));
     }
     let sign_w = Array1::<f64>::ones(n);
-    Some(super::super::TkKKTInputs {
+    super::super::TkKKTInputs {
         a1,
         a2,
         lev_uw,
@@ -359,7 +384,7 @@ where
         a_newton_inv: a_inv,
         log_det,
         working_weights_sign: sign_w,
-    })
+    }
 }
 
 /// `∂²log|A|/∂ρ_j∂ρ_k` for `A = X'W(η̂)X + Σλ_jS_j` with Newton weights, β̂
@@ -387,7 +412,16 @@ pub(crate) fn newton_log_det_rho_hessian(
         .collect();
     let ai_aj: Vec<Array2<f64>> = (0..m)
         .map(|j| {
-            let mut a_j = xs.xtwx((&tk.a1 * &tk.eta1_per_term[j]).view());
+            let dw = &tk.a1 * &tk.eta1_per_term[j];
+            // tr(A⁻¹X'|dW|X): leaving the product out changes an entry by at most
+            // this times A_k's size relative to A (`skip_bound` in proofs/).
+            // It is 0 to rounding for a λ at either end of its range.
+            let reach: f64 = dw.iter().zip(&tk.lev_uw).map(|(d, h)| (d * h).abs()).sum();
+            let mut a_j = if reach < 1e-10 {
+                Array2::zeros(a_inv.raw_dim())
+            } else {
+                xs.xtwx_blocked(dw.view())
+            };
             let r = s_blocks[j].range.clone();
             a_j.slice_mut(s![r.clone(), r.clone()])
                 .scaled_add(lambda[j], &s_list[j].slice(s![r.clone(), r]));

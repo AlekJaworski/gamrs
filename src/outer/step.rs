@@ -74,6 +74,28 @@ pub(super) fn active_axes(g: &Array1<f64>, h: &Array2<f64>, dim_tol: f64) -> Vec
     active
 }
 
+/// `active` without the axes held at a bound their gradient points out of.
+/// The others' step must be solved with those fixed: solved jointly and then
+/// projected, it still carries a correction for a move that never happens.
+pub(super) fn free_axes(
+    active: Vec<usize>,
+    g: &Array1<f64>,
+    theta: &Array1<f64>,
+    bnds: Option<&Vec<(f64, f64)>>,
+) -> Vec<usize> {
+    let held = |i: usize| {
+        bnds.and_then(|b| b.get(i)).is_some_and(|&(lo, hi)| {
+            (at_upper(theta[i], hi) && g[i] < 0.0) || (at_lower(theta[i], lo) && g[i] > 0.0)
+        })
+    };
+    let free: Vec<usize> = active.iter().copied().filter(|&i| !held(i)).collect();
+    if free.is_empty() {
+        active
+    } else {
+        free
+    }
+}
+
 /// The (modified) Newton direction on the active axes, padded with zeros
 /// elsewhere. mgcv `gam.fit3.r:~1394-1417`, in four steps:
 ///

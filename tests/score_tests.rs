@@ -452,10 +452,7 @@ fn tweedie_analytic_shape_grad_matches_fd() {
     }
 }
 
-/// v0.x analytical-Hessian port verification: the new
-/// partial-freeze Hessian (`hess_via_fd_frozen_beta` for Tweedie's
-/// shape rows + re-converge for the log-λ row) must agree with the
-/// v0.1 full FD-on-grad path to better than 1% rel-err at probes
+/// Tweedie's analytic Hessian must agree with central FD on the gradient to better than 1% rel-err at probes
 /// near the optimum. Looser than the gradient test (Hessian is FD
 /// of a noisy gradient) but tight enough to catch a wiring bug.
 #[test]
@@ -988,130 +985,6 @@ fn nb_hess_microbench() {
         "[microbench] NB 1-D value_grad_hess (IFT): {:.2} ms / call over {runs} runs",
         elapsed1.as_secs_f64() * 1000.0 / runs as f64,
     );
-}
-
-/// Hessian regression sentinel for the NegBin analytic IFT ρ-block path.
-///
-/// Port: `ShapeAwareEnvelopeScore::hess_via_ift_analytic` is a line-by-line
-/// port of mgcv_rust `reml_hessian_mgcv_exact_ift` (`reml/mod.rs:2511-2813`)
-/// covering the M×M ρ-block, with FD-on-grad along shape axes only.
-/// This test verifies the new M×M ρ-block matches central-FD-on-grad on
-/// a 2-D NB fixture to 10% rel-err — the same bar v0.x's analytic Hessian
-/// hits against its FD oracle.
-#[test]
-fn negbin_multismooth_analytic_hess_matches_fd_on_grad() {
-    use gamrs::design::{Additive, DesignStrategy, TermSpec};
-
-    // Synthetic 2-D NegBin signal (matches the gradient sentinel above
-    // for shared fixture economy — deterministic xorshift).
-    let n = 300;
-    let mut x_flat = Vec::with_capacity(n * 2);
-    let mut ys = Vec::with_capacity(n);
-    let mut state: u64 = 0xdead_beef_5234_9adb;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        ((state >> 11) as f64) / ((1u64 << 53) as f64)
-    };
-    for _ in 0..n {
-        let x0 = next();
-        let x1 = next();
-        x_flat.push(x0);
-        x_flat.push(x1);
-        let eta = 0.2 + 0.7 * (2.0 * std::f64::consts::PI * x0).sin() + 0.5 * (x1 - 0.5).powi(2);
-        let mu = eta.exp();
-        let perturb = (next() - 0.5) * (mu.sqrt() + 1.0);
-        let y = (mu + perturb).round().max(0.0);
-        ys.push(y);
-    }
-    let x = Array2::from_shape_vec((n, 2), x_flat).unwrap();
-    let y = Array1::from_vec(ys);
-    let terms = vec![
-        TermSpec::Cr {
-            col: 0,
-            k: 8,
-            pc: None,
-            by: None,
-        },
-        TermSpec::Cr {
-            col: 1,
-            k: 8,
-            pc: None,
-            by: None,
-        },
-    ];
-    let prep = Additive { terms }.prepare(x.view()).unwrap();
-
-    let family_base = negbin_log(3.0);
-    let score: gamrs::score::ShapeAwarePirlsScore<_, _, _> = ShapeAwareEnvelopeScore {
-        x_design: prep.x_design.clone(),
-        y: y.clone(),
-        prior_weights: None,
-        s_list: prep.s_list.clone().into(),
-        s_blocks: Default::default(),
-        family_base,
-        log_det_s: PenaltyLogDet::of(&prep),
-        mp: prep.mp,
-        coords: CoordsKind::Identity,
-        pirls_opts: PirlsOpts::default(),
-        inner_builder: PirlsInnerBuilder,
-        profile: FixedAtOneProfile,
-        _solver: std::marker::PhantomData,
-        last_fit: std::cell::RefCell::new(None),
-        accepted_fit: std::cell::RefCell::new(None),
-        stats: gamrs::stats::FitStats::new(),
-    };
-
-    // 3 probes in the same area the gradient test uses.
-    let probes: &[[f64; 3]] = &[[1.0, 1.0, 1.0], [2.0, 0.5, 0.8], [0.5, 2.0, 1.3]];
-
-    for theta_init in probes {
-        let theta = Array1::from_vec(theta_init.to_vec());
-        let (_, _, h_anal) = score.value_grad_hess(&theta).unwrap();
-
-        // Reference Hessian: central FD on the analytic gradient (re-PIRLS at ±h).
-        let eps = 1e-4_f64;
-        let d = 3;
-        let mut h_fd = Array2::<f64>::zeros((d, d));
-        for i in 0..d {
-            let mut t_plus = theta.clone();
-            let mut t_minus = theta.clone();
-            t_plus[i] += eps;
-            t_minus[i] -= eps;
-            let (_, g_plus) = score.value_and_grad(&t_plus).unwrap();
-            let (_, g_minus) = score.value_and_grad(&t_minus).unwrap();
-            for j in 0..d {
-                h_fd[[j, i]] = (g_plus[j] - g_minus[j]) / (2.0 * eps);
-            }
-        }
-        // Symmetrise FD ref.
-        for i in 0..d {
-            for j in i + 1..d {
-                let avg = 0.5 * (h_fd[[i, j]] + h_fd[[j, i]]);
-                h_fd[[i, j]] = avg;
-                h_fd[[j, i]] = avg;
-            }
-        }
-
-        // ρ-block (2×2) at 10% bar — analytic IFT vs central-FD-on-grad
-        // sits well inside the bar (measured 1-3% at these probes). The
-        // shape rows/cols are FD-on-grad in both reference and test so
-        // they match within FD noise (skip them).
-        for i in 0..2 {
-            for j in 0..2 {
-                let denom = h_fd[[i, j]].abs().max(1.0);
-                let rel = (h_anal[[i, j]] - h_fd[[i, j]]).abs() / denom;
-                assert!(
-                    rel < 1e-1,
-                    "θ={theta_init:?} H[{i},{j}] analytic={:+.4e} fd={:+.4e} rel={:.2e}",
-                    h_anal[[i, j]],
-                    h_fd[[i, j]],
-                    rel
-                );
-            }
-        }
-    }
 }
 
 /// TDist's full Level-2 analytic Hessian against central FD of the

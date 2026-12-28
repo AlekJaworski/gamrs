@@ -518,33 +518,6 @@ pub trait Loss {
         None
     }
 
-    /// Analytic Hessian of the score w.r.t. THIS loss's shape parameters,
-    /// evaluated at the current shape values. Returns `Some(hess)` of shape
-    /// `(n_shape, n_shape)` if the family provides closed-form 2nd
-    /// derivatives; `None` means the caller falls back to FD on the
-    /// analytic gradient (with frozen β̂, the v0.x recipe).
-    ///
-    /// Inputs match `analytic_shape_score_gradient` plus optional access
-    /// to the converged β̂ via the caller — for the cases we currently
-    /// port from v0.x (Tweedie via `tweedie_dd_level1` + Wright-series
-    /// second derivatives) only the converged μ̂ and the family's own
-    /// shape state are needed, so the trait surface stays the same.
-    ///
-    /// Default `None` keeps families on the FD-on-analytic-gradient path
-    /// — that path is already structurally correct (it differentiates the
-    /// analytic envelope gradient) and matches v0.x's
-    /// `tweedie_theta_grad_hess_analytic` recipe.
-    fn analytic_shape_score_hessian(
-        &self,
-        _y: ndarray::ArrayView1<f64>,
-        _mu: ndarray::ArrayView1<f64>,
-        _dp: f64,
-        _n_minus_mp: f64,
-        _phi_score: f64,
-    ) -> Option<ndarray::Array2<f64>> {
-        None
-    }
-
     /// Per-row observed PIRLS `(W, z)` pair, OR `None` to fall through to
     /// the standard Fisher / Newton-α paths. Used by families whose
     /// deviance isn't an exponential family (scat / TDist) so the

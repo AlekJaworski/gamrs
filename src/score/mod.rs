@@ -86,7 +86,6 @@ pub(crate) fn weighted_saturated_log_lik<L: crate::traits::Loss>(
 pub mod envelope;
 pub mod estimate_theta;
 pub mod fast_reml;
-pub(crate) mod hess_ift;
 pub(crate) mod joint_scale;
 pub mod penalty_det;
 pub mod profile;

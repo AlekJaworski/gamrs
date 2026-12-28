@@ -157,6 +157,9 @@ pub struct GaussianInnerFit<S: LinearSolver = CholeskySolver> {
     pub x_design: Option<DesignMatrix>,
     /// `A⁻¹`, formed on first use: the score reads it several times per fit.
     pub a_inv_cache: std::sync::OnceLock<Array2<f64>>,
+    /// `diag(X·A⁻¹·X')`, formed on first use: `log|A|`'s gradient and Hessian
+    /// both read it.
+    pub leverage_cache: std::sync::OnceLock<Array1<f64>>,
 }
 
 impl<S: LinearSolver> GaussianInnerFit<S> {
@@ -197,6 +200,12 @@ impl<S: LinearSolver> GaussianInnerFit<S> {
 
     pub fn a_inv_ref(&self) -> &Array2<f64> {
         self.a_inv_cache.get_or_init(|| S::invert(&self.a_factor))
+    }
+
+    /// `diag(X·A⁻¹·X')` for the design `x` this fit was made on.
+    pub(crate) fn leverage(&self, x: &DesignMatrix) -> &Array1<f64> {
+        self.leverage_cache
+            .get_or_init(|| x.split().leverage(self.a_inv_ref().view()))
     }
 }
 

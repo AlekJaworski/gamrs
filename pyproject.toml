@@ -54,6 +54,7 @@ exclude = [
   "docs/**",
   "scripts/**",
   "tools/**",
+  "proofs/**",
   ".github/**",
 ]
 

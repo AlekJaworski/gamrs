@@ -47,7 +47,12 @@ impl OuterSolver for NewtonWithHalving {
         }
 
         let propose = |theta: &Array1<f64>, g: &Array1<f64>, h: &Array2<f64>, dim_tol: f64| {
-            let active = step::active_axes(g, h, dim_tol);
+            let active = step::free_axes(
+                step::active_axes(g, h, dim_tol),
+                g,
+                theta,
+                axis_bounds.as_ref(),
+            );
             let (raw_step, pdef) = if opts.mgcv_indefinite {
                 step::mgcv_newton_direction(g, h, &active)
             } else {
@@ -156,7 +161,7 @@ impl OuterSolver for NewtonWithHalving {
                 let converged = step::nothing_left_to_gain(&g, &h, &scaled_step, v, opts.reml_tol);
                 // An axis held at its bound has no gradient left to follow.
                 let descent = step::project_onto_box(&-&g, &theta, axis_bounds.as_ref());
-                let at_minimum = inf_norm(&descent) < grad_tol_abs;
+                let at_minimum = inf_norm(&descent) < 5.0 * step::MGCV_CONV_TOL * score_scale;
                 return Ok(OuterFit {
                     theta,
                     value: v,
