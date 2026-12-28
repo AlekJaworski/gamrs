@@ -56,7 +56,7 @@ pub(crate) struct ElfParts {
     pub deviance: f64,
     /// `∂(L)/∂μ` — note this is the NLL derivative, not deviance.
     pub dl_dmu: f64,
-    /// `∂²(L)/∂μ²` — always positive.
+    /// `∂²(L)/∂μ²` — never negative.
     pub d2l_dmu: f64,
     /// `s = sigmoid((y - μ) / λ)` — kept for the working weights/response.
     pub sigmoid: f64,
@@ -103,6 +103,38 @@ pub(crate) fn elf_parts(y: f64, mu: f64, tau: f64, sigma: f64, lambda: f64) -> E
         dl_dmu: dmu_qgam,
         d2l_dmu: dmu2_qgam,
         sigmoid: s,
+    }
+}
+
+/// Row weights of the penalised ELF fit, prior weight `wt` included. All of them
+/// are in `u = s(1−s)`, `s = sigmoid((y−η)/λ)`; the link is the identity.
+impl ElfLoss {
+    fn sigmoid(&self, y: f64, eta: f64) -> f64 {
+        elf_sigmoid_stable((y - eta) / self.lambda)
+    }
+
+    /// Working weight `W = u/(σλ)` and gradient `g = (s − (1−τ))/σ`: the
+    /// curvature and minus the slope in `η` of half the deviance. `W` goes to 0 where
+    /// the row saturates, so the response `η + g/W` is not formed in the loop.
+    pub(crate) fn newton_row(&self, y: f64, eta: f64, wt: f64) -> (f64, f64) {
+        let s = self.sigmoid(y, eta);
+        (
+            wt * s * (1.0 - s) / (self.sigma * self.lambda),
+            wt * (s - (1.0 - self.tau)) / self.sigma,
+        )
+    }
+
+    /// `∂W/∂η = −(1−2s)·u/(λ²σ)` (qgam's `Dmu3 / 2`).
+    pub(crate) fn dw_deta(&self, y: f64, eta: f64, wt: f64) -> f64 {
+        let s = self.sigmoid(y, eta);
+        -wt * (1.0 - 2.0 * s) * s * (1.0 - s) / (self.lambda * self.lambda * self.sigma)
+    }
+
+    /// `∂²W/∂η² = u(1−6u)/(λ³σ)`.
+    pub(crate) fn d2w_deta2(&self, y: f64, eta: f64, wt: f64) -> f64 {
+        let s = self.sigmoid(y, eta);
+        let u = s * (1.0 - s);
+        wt * u * (1.0 - 6.0 * u) / (self.lambda.powi(3) * self.sigma)
     }
 }
 
