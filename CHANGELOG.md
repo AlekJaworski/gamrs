@@ -7,20 +7,22 @@ is locked. Versions correspond to the published PyPI wheels.
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-28
+
 ### Changed
 
 - **`fit_quantile(preset="fast_oos")` calibrates σ as R's qgam does**, the fit
   `sigma="qgam"` gives, then shifts it to the target coverage as before. It used
   the loss smoothness `co` as σ, typically several times too small, so since
-  0.15.2 its curves followed noise: on data with no trend it spent 4 to 8 degrees
-  of freedom where qgam spends 1. Predictions change. A fit takes about twice
+  0.15.2 its curves followed noise: on simulated noise around a flat level its
+  median fit had 6.6 degrees of freedom, and now has 2.0, a straight line.
+  Predictions change. A fit takes about twice
   the CPU instructions, and `co_` no longer equals `sigma_`. Pass `sigma=`
   to choose σ yourself.
 - **`preset="fast_oos"` no longer needs scipy**, and no longer switches to another
   σ rule, without saying so, when scipy is missing.
 - **`sigma="qgam"` takes every `design`**, and treats columns as `Gam` does: constant
   ones are dropped, two-valued ones become linear.
-
 - **Quantile fits need up to 25% fewer CPU instructions** for the same numbers, bit
   for bit: values that one Newton step already had are no longer computed again.
 
@@ -28,6 +30,11 @@ is locked. Versions correspond to the published PyPI wheels.
 
 - **`sigma="qgam"` panicked on a model with no smooth term**, and failed on a `y`
   the model fits exactly.
+
+### Added
+
+- `proofs/`: Lean proofs of the scaled t's derivatives, and a test of the Rust
+  against them.
 
 ## [0.26.0] — 2026-12-28
 
